@@ -54,6 +54,10 @@ def _scan_table(table, bound: set[str], path: Path, found: list[str]) -> None:
             continue
         if name in bound or name in BUILTINS:
             continue
+        if name.startswith("__conditional_"):
+            # ``from __future__ import annotations`` 在 symtable 里留下的
+            # 编译器内部名字，不是用户代码里的未定义引用。
+            continue
         found.append(f"{path.name}:{table.get_name()} -> 未定义的名字 {name}")
 
 

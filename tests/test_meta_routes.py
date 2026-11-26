@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import re
+import sys
+import types
 from pathlib import Path
 
 from h3_shot_director import brand
@@ -22,7 +24,48 @@ EXT_DIR = Path(__file__).resolve().parent.parent / "custom_nodes" / "h3_shot_dir
 ABSOLUTE_PATH_PATTERN = re.compile(r"(?<![A-Za-z0-9_])[A-Z]:[\\/][^\s\"'`]*")
 
 
+def _ensure_aiohttp() -> None:
+    """没装 aiohttp 的机器上给一个最小替身，只够跑纯逻辑断言。
+
+    ComfyUI 自带的 Python 一定有 aiohttp；这里是让「零依赖测试跑器」
+    在普通 Python 上也能跑完这一组（真装了 aiohttp 时一律用真的）。
+    """
+
+    try:
+        import aiohttp  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    module = types.ModuleType("aiohttp")
+    web = types.ModuleType("aiohttp.web")
+
+    class Response:  # noqa: D401 - 替身
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            self.args = args
+            self.kwargs = kwargs
+
+    class Request:  # noqa: D401 - 替身
+        pass
+
+    class HTTPBadRequest(Exception):  # noqa: D401 - 替身
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args)
+
+    def json_response(payload: object, status: int = 200, **kwargs: object) -> Response:
+        return Response(payload, status=status, **kwargs)
+
+    web.Response = Response
+    web.Request = Request
+    web.HTTPBadRequest = HTTPBadRequest
+    web.json_response = json_response
+    module.web = web
+    sys.modules["aiohttp"] = module
+    sys.modules["aiohttp.web"] = web
+
+
 def _meta_payload() -> dict:
+    _ensure_aiohttp()
     from h3_shot_director import http_routes
 
     return http_routes._meta_payload()

@@ -10,7 +10,7 @@ H3镜导台 / ShotDirector · 交付清单 v0.91
 > 权重那几行给的是首尾各 4 MB 的抽样哈希（标「抽样sha256」），用于核对拷贝是否损坏。
 
 == 扩展（custom_nodes/h3_shot_director/）==
-  custom_nodes/h3_shot_director/__init__.py  3.6 KB (3659 B)  sha256:39a2a3a7d4656bcf7ea3925003697252284725599934f52d6baa3e06779bbd1a
+  custom_nodes/h3_shot_director/__init__.py  3.7 KB (3767 B)  sha256:17925a1c14b475bc19526b540b6e16b3437a89c5fc15058a7aea3f73fdc17691
   custom_nodes/h3_shot_director/brand.py  3.9 KB (3976 B)  sha256:679f1ab4f5d9dbdc5db3b603d4bbbb7e477c028be268672e59ac088b17417444
   custom_nodes/h3_shot_director/control_desk_continuity.py  3.8 KB (3910 B)  sha256:9feb5daf93059a0e1df12f8d9a8f5d991ee2493f85a99df8fc742f371e85e51f
   custom_nodes/h3_shot_director/control_desk_director_pack.py  75.3 KB (77141 B)  sha256:26ca470808ecc94ad9d10ac5f499c01b445c522096009a3ac7c5c1bed821525d
@@ -22,16 +22,17 @@ H3镜导台 / ShotDirector · 交付清单 v0.91
   custom_nodes/h3_shot_director/control_desk_nodes.py  4.9 KB (5051 B)  sha256:0f0f2f93d5a646db5f54915ba70c39eee4a90e5f477657b0fbe7f1ae9eda6fa8
   custom_nodes/h3_shot_director/control_desk_outputs.py  9.2 KB (9439 B)  sha256:f33961f766827013b135224530fc230dd00d2e0238ccab2092b74dbcfeb920fa
   custom_nodes/h3_shot_director/control_desk_projects.py  23.9 KB (24492 B)  sha256:6cb9cdc475c2551e0e62061f117ac33cf0e622e1f8999cad3da64f0f91b5f534
-  custom_nodes/h3_shot_director/control_desk_prompt.py  12.2 KB (12515 B)  sha256:f9beb2a1c48e728b29097a018f2901c34e31bcb00449d49011747da3c95f41d2
-  custom_nodes/h3_shot_director/control_desk_state.py  86.3 KB (88416 B)  sha256:3ddbf86f681e247df739b837a44059d1258401228bddcde526e74d1f42d93360
+  custom_nodes/h3_shot_director/control_desk_prompt.py  12.5 KB (12841 B)  sha256:07170097a3d58b11594057cfc2818fd86bd8663b59bd3e70308604c02dcfc917
+  custom_nodes/h3_shot_director/control_desk_state.py  88.4 KB (90494 B)  sha256:860eb622d16e3159a06af17a2d5b78be256c14804cf312301950c7ccfa68bcd0
   custom_nodes/h3_shot_director/control_desk_upload.py  4.3 KB (4410 B)  sha256:0a0b8a7db667ec6d1dea58036ee80fbabc958ea3f99980248631a2ea764cfb23
   custom_nodes/h3_shot_director/control_desk_workflow_export.py  26.0 KB (26666 B)  sha256:582feae7a9e6819c3cba782d9bf5b1351e1140551979e66666f24e287be59404
   custom_nodes/h3_shot_director/core.py  73.0 KB (74801 B)  sha256:f273acf82db6937dd5dba289b8ea1c03f59979a6e263c260185a8a58937b19d5
-  custom_nodes/h3_shot_director/docs/导演包制作.md  19.6 KB (20079 B)  sha256:fb4a9433c613ea9323bef2fbcadf67a179959bd3d5711d75ae1db731bdff53fa
-  custom_nodes/h3_shot_director/h3_five_mode_core.py  44.4 KB (45436 B)  sha256:a8862d07ea1c55c9b8eab27986f2cf9ff6f730052e95ccb2a07b36d1c840716d
+  custom_nodes/h3_shot_director/docs/导演包制作.md  20.0 KB (20525 B)  sha256:ced9663f0b24eaa9ca8cae8b5621bbdb98caaff9aae75079c73adaa1868658f7
+  custom_nodes/h3_shot_director/h3_five_mode_core.py  45.5 KB (46614 B)  sha256:d4bac53dca2e5e26e17feeb50a7658fe29e78d4f4360413044e355c5c4d8ab95
   custom_nodes/h3_shot_director/h3_five_mode_nodes.py  103.2 KB (105652 B)  sha256:0f39acf3b049d009533ec50ea6a8a515cc53b673a2435d0c5572e270ce9a4f60
   custom_nodes/h3_shot_director/h3_motion_context_nodes.py  10.7 KB (10947 B)  sha256:c98ab103b488a6f6d70a4b2b0f3735168b911b01b802e44605d4501d21fa9ad6
-  custom_nodes/h3_shot_director/h3_reference_pack.py  15.7 KB (16074 B)  sha256:47dd6e6794b40cd919507882e5fc92f09acc9211274f636ca54a250cad2aaf84
+  custom_nodes/h3_shot_director/h3_official_vocab.py  24.4 KB (24937 B)  sha256:999edef2777e23a5485da274126ff2109a022d870a1ad385dd331ba2d900dc17
+  custom_nodes/h3_shot_director/h3_reference_pack.py  16.1 KB (16513 B)  sha256:3c393be68237dd5055b2fdb5b1e531cca43041e301934cf4744fac587f3738cd
   custom_nodes/h3_shot_director/http_routes.py  19.9 KB (20390 B)  sha256:408f603a0f0e3b4c0573f78e839553616be50ed8f7bc8df0c0c1f596a1f79c5b
   custom_nodes/h3_shot_director/LICENSE  11.1 KB (11369 B)  sha256:cc685c7d6e78da3895e7e7010d04b2ab7646ecee37db21f783f06d11ca5ae3f4
   custom_nodes/h3_shot_director/mention_core.py  4.1 KB (4163 B)  sha256:4d9034c497ad70c44236e3af063e336a66a10b010690c4a2e3b5a6cff7baceff
