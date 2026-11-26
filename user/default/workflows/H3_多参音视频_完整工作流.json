@@ -1,0 +1,1246 @@
+{
+  "last_node_id": 16,
+  "last_link_id": 27,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "H3SD_WorkflowGuide",
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        460,
+        180
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "说明文本",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_WorkflowGuide"
+      },
+      "widgets_values": [
+        "H3 多参音视频 完整工作流\n\n这是总控台内部真正会跑的节点，逐个摊在画布上，方便逐节点检查与重跑。\n① 生产档位给出宽、高、帧数与步数；② 项目镜头卡给出输出前缀；\n③ 导演台把中文整理成 H3 导演稿；④ 成片内核加载模型；⑤ 一键成片负责条件生成与采样；⑥ 时长裁切对齐目标秒数；⑦ 母版保存 MP4。"
+      ],
+      "title": "使用说明",
+      "color": "#4a5f6d",
+      "bgcolor": "#26333d"
+    },
+    {
+      "id": 2,
+      "type": "H3SD_H3ProductionProfile",
+      "pos": [
+        40,
+        260
+      ],
+      "size": [
+        340,
+        260
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "宽",
+          "type": "INT",
+          "links": [
+            14
+          ]
+        },
+        {
+          "name": "高",
+          "type": "INT",
+          "links": [
+            15
+          ]
+        },
+        {
+          "name": "H3帧数",
+          "type": "INT",
+          "links": [
+            16
+          ]
+        },
+        {
+          "name": "采样步数",
+          "type": "INT",
+          "links": [
+            2,
+            17
+          ]
+        },
+        {
+          "name": "选择秒数",
+          "type": "INT",
+          "links": [
+            1,
+            9,
+            24
+          ]
+        },
+        {
+          "name": "参考图策略",
+          "type": "STRING",
+          "links": [
+            21
+          ]
+        },
+        {
+          "name": "档位报告",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "GPU执行档位",
+          "type": "STRING",
+          "links": [
+            11
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3ProductionProfile"
+      },
+      "widgets_values": [
+        "自动检测GPU",
+        "5秒",
+        "12步",
+        "16:9 横屏",
+        "480p",
+        "match"
+      ],
+      "title": "① H3生产档位",
+      "color": "#3c5a72",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 3,
+      "type": "H3SD_ProjectShotCard",
+      "pos": [
+        40,
+        560
+      ],
+      "size": [
+        340,
+        240
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "duration_seconds",
+          "type": "INT",
+          "link": 1
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "镜头ID",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "输出前缀",
+          "type": "STRING",
+          "links": [
+            19
+          ]
+        },
+        {
+          "name": "项目报告",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_ProjectShotCard"
+      },
+      "widgets_values": [
+        "H3_多参音视频",
+        1,
+        1,
+        1,
+        1
+      ],
+      "title": "② 项目镜头卡",
+      "color": "#3c5a72",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 4,
+      "type": "H3SD_ReferenceImageUpload",
+      "pos": [
+        520,
+        60
+      ],
+      "size": [
+        300,
+        160
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "参考图与启用状态",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "links": [
+            3
+          ]
+        },
+        {
+          "name": "图像",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "遮罩",
+          "type": "MASK",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_ReferenceImageUpload"
+      },
+      "widgets_values": [
+        "example.png",
+        "",
+        true,
+        "（仅作参考）"
+      ],
+      "title": "参考图上传（主角身份）",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 5,
+      "type": "H3SD_H3FiveImageReferenceManager",
+      "pos": [
+        860,
+        60
+      ],
+      "size": [
+        320,
+        320
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "picture_1",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": 3
+        },
+        {
+          "name": "picture_2",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_3",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_4",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_5",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_6",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_7",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_8",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "picture_9",
+          "type": "H3SD_H3_REFERENCE_ITEM",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "图像参考包",
+          "type": "H3SD_H3_FIVE_IMAGE_PACK",
+          "links": [
+            6
+          ]
+        },
+        {
+          "name": "图像引用清单",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3FiveImageReferenceManager"
+      },
+      "widgets_values": [],
+      "title": "H3九图参考管理",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 6,
+      "type": "H3SD_H3ReferenceVideoUpload",
+      "pos": [
+        520,
+        260
+      ],
+      "size": [
+        300,
+        180
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "参考视频与启用状态",
+          "type": "H3SD_H3_VIDEO_REFERENCE_ITEM",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3ReferenceVideoUpload"
+      },
+      "widgets_values": [
+        "未选择视频",
+        false,
+        false,
+        "动作与节奏",
+        ""
+      ],
+      "title": "参考视频上传（可选）",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 7,
+      "type": "H3SD_H3VideoReferenceManager",
+      "pos": [
+        860,
+        420
+      ],
+      "size": [
+        320,
+        220
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "video_1",
+          "type": "H3SD_H3_VIDEO_REFERENCE_ITEM",
+          "link": 4
+        },
+        {
+          "name": "video_2",
+          "type": "H3SD_H3_VIDEO_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "video_3",
+          "type": "H3SD_H3_VIDEO_REFERENCE_ITEM",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "视频参考包",
+          "type": "H3SD_H3_VIDEO_REFERENCE_PACK",
+          "links": [
+            7
+          ]
+        },
+        {
+          "name": "视频引用清单",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3VideoReferenceManager"
+      },
+      "widgets_values": [],
+      "title": "H3三路参考视频管理",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 8,
+      "type": "H3SD_ReferenceAudioUpload",
+      "pos": [
+        520,
+        480
+      ],
+      "size": [
+        300,
+        160
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "参考声音与启用状态",
+          "type": "H3SD_H3_AUDIO_REFERENCE_ITEM",
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "参考声音",
+          "type": "AUDIO",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_ReferenceAudioUpload"
+      },
+      "widgets_values": [
+        "未选择音频",
+        "",
+        "",
+        "（仅作参考）"
+      ],
+      "title": "参考声音上传（可选）",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 9,
+      "type": "H3SD_ThreeReferenceAudioManager",
+      "pos": [
+        860,
+        680
+      ],
+      "size": [
+        320,
+        220
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "audio_1",
+          "type": "H3SD_H3_AUDIO_REFERENCE_ITEM",
+          "link": 5
+        },
+        {
+          "name": "audio_2",
+          "type": "H3SD_H3_AUDIO_REFERENCE_ITEM",
+          "link": null
+        },
+        {
+          "name": "audio_3",
+          "type": "H3SD_H3_AUDIO_REFERENCE_ITEM",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "三路参考声音",
+          "type": "H3SD_H3_AUDIO_REFERENCE_PACK",
+          "links": [
+            8
+          ]
+        },
+        {
+          "name": "可用声音引用清单",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "有效参考声音数",
+          "type": "INT",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_ThreeReferenceAudioManager"
+      },
+      "widgets_values": [
+        "禁止"
+      ],
+      "title": "H3三路参考声音管理",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 10,
+      "type": "H3SD_H3FullReferenceManager",
+      "pos": [
+        1220,
+        60
+      ],
+      "size": [
+        320,
+        200
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image_pack",
+          "type": "H3SD_H3_FIVE_IMAGE_PACK",
+          "link": 6
+        },
+        {
+          "name": "video_pack",
+          "type": "H3SD_H3_VIDEO_REFERENCE_PACK",
+          "link": 7
+        },
+        {
+          "name": "audio_pack",
+          "type": "H3SD_H3_AUDIO_REFERENCE_PACK",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "全参考素材包",
+          "type": "H3SD_H3_FULL_REFERENCE_PACK",
+          "links": [
+            10,
+            20
+          ]
+        },
+        {
+          "name": "全部可用@引用",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3FullReferenceManager"
+      },
+      "widgets_values": [],
+      "title": "H3全参考素材管理",
+      "color": "#4d6d91",
+      "bgcolor": "#22323f"
+    },
+    {
+      "id": 11,
+      "type": "H3SD_H3Ref2VABalancedChineseDirector",
+      "pos": [
+        1220,
+        320
+      ],
+      "size": [
+        520,
+        520
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "reference_pack",
+          "type": "H3SD_H3_FULL_REFERENCE_PACK",
+          "link": 10
+        },
+        {
+          "name": "duration_seconds",
+          "type": "INT",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "H3六段导演稿",
+          "type": "STRING",
+          "links": [
+            13
+          ]
+        },
+        {
+          "name": "编排报告",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3Ref2VABalancedChineseDirector"
+      },
+      "widgets_values": [
+        "标准导演（推荐）",
+        "在这里用中文描述这个镜头的画面、动作、运镜、声音和结尾画面。",
+        "",
+        "",
+        "人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印",
+        "",
+        "自动/未指定",
+        "自动/未指定",
+        "自动/未指定",
+        "自动/未指定",
+        "不使用N宫格",
+        "从左到右、从上到下"
+      ],
+      "title": "多参音视频中文导演台｜H3镜导台",
+      "color": "#294f69",
+      "bgcolor": "#203747"
+    },
+    {
+      "id": 12,
+      "type": "H3SD_H3RuntimeCore",
+      "pos": [
+        1800,
+        260
+      ],
+      "size": [
+        340,
+        220
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "gpu_profile",
+          "type": "STRING",
+          "link": 11
+        },
+        {
+          "name": "barrier",
+          "type": "STRING",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "H3SD成片内核",
+          "type": "H3SD_H3_RUNTIME_PACK",
+          "links": [
+            12
+          ]
+        },
+        {
+          "name": "内核报告",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3RuntimeCore"
+      },
+      "widgets_values": [
+        "多参音视频",
+        "自动（推荐）",
+        "standard",
+        "",
+        "",
+        "",
+        "",
+        0,
+        "",
+        false
+      ],
+      "title": "④ H3成片内核｜H3镜导台",
+      "color": "#35745b",
+      "bgcolor": "#1f3b31"
+    },
+    {
+      "id": 13,
+      "type": "PrimitiveString",
+      "pos": [
+        1800,
+        520
+      ],
+      "size": [
+        260,
+        90
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": [
+            18
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PrimitiveString"
+      },
+      "widgets_values": [
+        "simple"
+      ],
+      "title": "生成计划（simple / beta / normal）",
+      "color": "#4a5f6d",
+      "bgcolor": "#26333d"
+    },
+    {
+      "id": 14,
+      "type": "H3SD_H3Ref2VABalancedGenerator",
+      "pos": [
+        2200,
+        260
+      ],
+      "size": [
+        440,
+        420
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "runtime",
+          "type": "H3SD_H3_RUNTIME_PACK",
+          "link": 12
+        },
+        {
+          "name": "prompt",
+          "type": "STRING",
+          "link": 13
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": 14
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": 15
+        },
+        {
+          "name": "length",
+          "type": "INT",
+          "link": 16
+        },
+        {
+          "name": "steps",
+          "type": "INT",
+          "link": 17
+        },
+        {
+          "name": "generation_plan",
+          "type": "STRING",
+          "link": 18
+        },
+        {
+          "name": "filename_prefix",
+          "type": "STRING",
+          "link": 19
+        },
+        {
+          "name": "reference_pack",
+          "type": "H3SD_H3_FULL_REFERENCE_PACK",
+          "link": 20
+        },
+        {
+          "name": "reference_size",
+          "type": "STRING",
+          "link": 21
+        },
+        {
+          "name": "continuity_frame",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "高质量音画母版",
+          "type": "VIDEO",
+          "links": []
+        },
+        {
+          "name": "成片画面",
+          "type": "IMAGE",
+          "links": [
+            22
+          ]
+        },
+        {
+          "name": "成片声音",
+          "type": "AUDIO",
+          "links": [
+            23
+          ]
+        },
+        {
+          "name": "生成报告",
+          "type": "STRING",
+          "links": [
+            25
+          ]
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3Ref2VABalancedGenerator"
+      },
+      "widgets_values": [
+        [
+          42,
+          "fixed"
+        ]
+      ],
+      "title": "多参音视频一键成片｜H3镜导台",
+      "color": "#8a5a32",
+      "bgcolor": "#4a3220"
+    },
+    {
+      "id": 15,
+      "type": "H3SD_H3DurationTrim",
+      "pos": [
+        2700,
+        260
+      ],
+      "size": [
+        340,
+        220
+      ],
+      "flags": {},
+      "order": 15,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 22
+        },
+        {
+          "name": "target_seconds",
+          "type": "INT",
+          "link": 24
+        },
+        {
+          "name": "generation_report",
+          "type": "STRING",
+          "link": 25
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "交付画面",
+          "type": "IMAGE",
+          "links": [
+            26
+          ]
+        },
+        {
+          "name": "交付声音",
+          "type": "AUDIO",
+          "links": [
+            27
+          ]
+        },
+        {
+          "name": "自由时长报告",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3DurationTrim"
+      },
+      "widgets_values": [],
+      "title": "⑥ H3自由时长音画裁切",
+      "color": "#8a5a32",
+      "bgcolor": "#4a3220"
+    },
+    {
+      "id": 16,
+      "type": "H3SD_H3QualityMasterExporter",
+      "pos": [
+        3100,
+        260
+      ],
+      "size": [
+        340,
+        200
+      ],
+      "flags": {},
+      "order": 16,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 26
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "link": 27
+        }
+      ],
+      "outputs": [
+        {
+          "name": "高质量音画母版",
+          "type": "VIDEO",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3SD_H3QualityMasterExporter"
+      },
+      "widgets_values": [
+        "H3ShotDirector/多参音视频/成片"
+      ],
+      "title": "⑦ 高质量音画母版",
+      "color": "#8a5a32",
+      "bgcolor": "#4a3220"
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      4,
+      3,
+      0,
+      "INT"
+    ],
+    [
+      2,
+      2,
+      3,
+      3,
+      1,
+      "INT"
+    ],
+    [
+      3,
+      4,
+      0,
+      5,
+      0,
+      "H3SD_H3_REFERENCE_ITEM"
+    ],
+    [
+      4,
+      6,
+      0,
+      7,
+      0,
+      "H3SD_H3_VIDEO_REFERENCE_ITEM"
+    ],
+    [
+      5,
+      8,
+      0,
+      9,
+      0,
+      "H3SD_H3_AUDIO_REFERENCE_ITEM"
+    ],
+    [
+      6,
+      5,
+      0,
+      10,
+      0,
+      "H3SD_H3_FIVE_IMAGE_PACK"
+    ],
+    [
+      7,
+      7,
+      0,
+      10,
+      1,
+      "H3SD_H3_VIDEO_REFERENCE_PACK"
+    ],
+    [
+      8,
+      9,
+      0,
+      10,
+      2,
+      "H3SD_H3_AUDIO_REFERENCE_PACK"
+    ],
+    [
+      9,
+      2,
+      4,
+      11,
+      1,
+      "INT"
+    ],
+    [
+      10,
+      10,
+      0,
+      11,
+      0,
+      "H3SD_H3_FULL_REFERENCE_PACK"
+    ],
+    [
+      11,
+      2,
+      7,
+      12,
+      0,
+      "STRING"
+    ],
+    [
+      12,
+      12,
+      0,
+      14,
+      0,
+      "H3SD_H3_RUNTIME_PACK"
+    ],
+    [
+      13,
+      11,
+      0,
+      14,
+      1,
+      "STRING"
+    ],
+    [
+      14,
+      2,
+      0,
+      14,
+      2,
+      "INT"
+    ],
+    [
+      15,
+      2,
+      1,
+      14,
+      3,
+      "INT"
+    ],
+    [
+      16,
+      2,
+      2,
+      14,
+      4,
+      "INT"
+    ],
+    [
+      17,
+      2,
+      3,
+      14,
+      5,
+      "INT"
+    ],
+    [
+      18,
+      13,
+      0,
+      14,
+      6,
+      "STRING"
+    ],
+    [
+      19,
+      3,
+      1,
+      14,
+      7,
+      "STRING"
+    ],
+    [
+      20,
+      10,
+      0,
+      14,
+      8,
+      "H3SD_H3_FULL_REFERENCE_PACK"
+    ],
+    [
+      21,
+      2,
+      5,
+      14,
+      9,
+      "STRING"
+    ],
+    [
+      22,
+      14,
+      1,
+      15,
+      0,
+      "IMAGE"
+    ],
+    [
+      23,
+      14,
+      2,
+      15,
+      3,
+      "AUDIO"
+    ],
+    [
+      24,
+      2,
+      4,
+      15,
+      1,
+      "INT"
+    ],
+    [
+      25,
+      14,
+      3,
+      15,
+      2,
+      "STRING"
+    ],
+    [
+      26,
+      15,
+      0,
+      16,
+      0,
+      "IMAGE"
+    ],
+    [
+      27,
+      15,
+      1,
+      16,
+      1,
+      "AUDIO"
+    ]
+  ],
+  "groups": [
+    {
+      "id": 1,
+      "title": "① 生产档位与项目镜头卡",
+      "bounding": [
+        0,
+        220,
+        420,
+        620
+      ],
+      "color": "#3c5a72",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 2,
+      "title": "② 模式素材｜图片、视频与声音参考",
+      "bounding": [
+        480,
+        20,
+        1100,
+        900
+      ],
+      "color": "#4d6d91",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 3,
+      "title": "③ 中文导演台",
+      "bounding": [
+        1200,
+        280,
+        560,
+        600
+      ],
+      "color": "#294f69",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 4,
+      "title": "④ 成片内核",
+      "bounding": [
+        1760,
+        220,
+        420,
+        300
+      ],
+      "color": "#35745b",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 5,
+      "title": "⑤ 一键成片",
+      "bounding": [
+        2180,
+        220,
+        500,
+        660
+      ],
+      "color": "#8a5a32",
+      "font_size": 24,
+      "flags": {}
+    },
+    {
+      "id": 6,
+      "title": "⑥ 裁切与母版保存",
+      "bounding": [
+        2660,
+        220,
+        820,
+        300
+      ],
+      "color": "#8a5a32",
+      "font_size": 24,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.7,
+      "offset": [
+        40,
+        40
+      ]
+    }
+  },
+  "version": 0.4
+}

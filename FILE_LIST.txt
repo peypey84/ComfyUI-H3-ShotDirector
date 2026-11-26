@@ -1,0 +1,73 @@
+H3镜导台 / ShotDirector · 交付清单 v0.91
+
+发行版本：v0.91（产品版本 5.0 管的是状态格式代数，与此无关）
+
+每一行的路径都是**相对 ComfyUI 根目录**的路径：
+把本目录下的 custom_nodes / user / models 三组内容原样拷进 ComfyUI 根目录，路径就落对了。
+格式：<相对路径>  <体积> (<字节> B)  sha256:<哈希>
+
+> 权重合计 62.7 GB，**不随仓库分发**（GitHub 单文件上限 100 MB）；
+> 权重那几行给的是首尾各 4 MB 的抽样哈希（标「抽样sha256」），用于核对拷贝是否损坏。
+
+== 扩展（custom_nodes/h3_shot_director/）==
+  custom_nodes/h3_shot_director/__init__.py  3.6 KB (3659 B)  sha256:39a2a3a7d4656bcf7ea3925003697252284725599934f52d6baa3e06779bbd1a
+  custom_nodes/h3_shot_director/brand.py  3.9 KB (3976 B)  sha256:679f1ab4f5d9dbdc5db3b603d4bbbb7e477c028be268672e59ac088b17417444
+  custom_nodes/h3_shot_director/control_desk_continuity.py  3.8 KB (3910 B)  sha256:9feb5daf93059a0e1df12f8d9a8f5d991ee2493f85a99df8fc742f371e85e51f
+  custom_nodes/h3_shot_director/control_desk_director_pack.py  75.3 KB (77141 B)  sha256:26ca470808ecc94ad9d10ac5f499c01b445c522096009a3ac7c5c1bed821525d
+  custom_nodes/h3_shot_director/control_desk_graph.py  28.0 KB (28709 B)  sha256:3f67a6a7634a4d559c1106ad0e77e3602c99f2a1dc13fd5f9332aa5d9f4e5b1c
+  custom_nodes/h3_shot_director/control_desk_library.py  17.0 KB (17378 B)  sha256:47418df2a653b81d0b9e0ce501a637517a0ec58d33ccfba6950ae8b855d4a481
+  custom_nodes/h3_shot_director/control_desk_materials.py  15.0 KB (15395 B)  sha256:87f2eeef1ab39fd0088850e0bdc71aa95a5fdd279a80244a7820c0611eceb4f4
+  custom_nodes/h3_shot_director/control_desk_memory.py  3.8 KB (3902 B)  sha256:e2eaff80015b6224f9ca1742798c7885c30b120dfcebf700feced991d77c5149
+  custom_nodes/h3_shot_director/control_desk_models.py  18.3 KB (18772 B)  sha256:d9f8a6c1aacc89595ac8aac90120a9211d07330cbb3f846e5af943d4f92e26a0
+  custom_nodes/h3_shot_director/control_desk_nodes.py  4.9 KB (5051 B)  sha256:0f0f2f93d5a646db5f54915ba70c39eee4a90e5f477657b0fbe7f1ae9eda6fa8
+  custom_nodes/h3_shot_director/control_desk_outputs.py  9.2 KB (9439 B)  sha256:f33961f766827013b135224530fc230dd00d2e0238ccab2092b74dbcfeb920fa
+  custom_nodes/h3_shot_director/control_desk_projects.py  23.9 KB (24492 B)  sha256:6cb9cdc475c2551e0e62061f117ac33cf0e622e1f8999cad3da64f0f91b5f534
+  custom_nodes/h3_shot_director/control_desk_prompt.py  12.2 KB (12515 B)  sha256:f9beb2a1c48e728b29097a018f2901c34e31bcb00449d49011747da3c95f41d2
+  custom_nodes/h3_shot_director/control_desk_state.py  86.3 KB (88416 B)  sha256:3ddbf86f681e247df739b837a44059d1258401228bddcde526e74d1f42d93360
+  custom_nodes/h3_shot_director/control_desk_upload.py  4.3 KB (4410 B)  sha256:0a0b8a7db667ec6d1dea58036ee80fbabc958ea3f99980248631a2ea764cfb23
+  custom_nodes/h3_shot_director/control_desk_workflow_export.py  26.0 KB (26666 B)  sha256:582feae7a9e6819c3cba782d9bf5b1351e1140551979e66666f24e287be59404
+  custom_nodes/h3_shot_director/core.py  73.0 KB (74801 B)  sha256:f273acf82db6937dd5dba289b8ea1c03f59979a6e263c260185a8a58937b19d5
+  custom_nodes/h3_shot_director/docs/导演包制作.md  19.6 KB (20079 B)  sha256:fb4a9433c613ea9323bef2fbcadf67a179959bd3d5711d75ae1db731bdff53fa
+  custom_nodes/h3_shot_director/h3_five_mode_core.py  44.4 KB (45436 B)  sha256:a8862d07ea1c55c9b8eab27986f2cf9ff6f730052e95ccb2a07b36d1c840716d
+  custom_nodes/h3_shot_director/h3_five_mode_nodes.py  103.2 KB (105652 B)  sha256:0f39acf3b049d009533ec50ea6a8a515cc53b673a2435d0c5572e270ce9a4f60
+  custom_nodes/h3_shot_director/h3_motion_context_nodes.py  10.7 KB (10947 B)  sha256:c98ab103b488a6f6d70a4b2b0f3735168b911b01b802e44605d4501d21fa9ad6
+  custom_nodes/h3_shot_director/h3_reference_pack.py  15.7 KB (16074 B)  sha256:47dd6e6794b40cd919507882e5fc92f09acc9211274f636ca54a250cad2aaf84
+  custom_nodes/h3_shot_director/http_routes.py  19.9 KB (20390 B)  sha256:408f603a0f0e3b4c0573f78e839553616be50ed8f7bc8df0c0c1f596a1f79c5b
+  custom_nodes/h3_shot_director/LICENSE  11.1 KB (11369 B)  sha256:cc685c7d6e78da3895e7e7010d04b2ab7646ecee37db21f783f06d11ca5ae3f4
+  custom_nodes/h3_shot_director/mention_core.py  4.1 KB (4163 B)  sha256:4d9034c497ad70c44236e3af063e336a66a10b010690c4a2e3b5a6cff7baceff
+  custom_nodes/h3_shot_director/nodes.py  106.4 KB (108983 B)  sha256:5d2eb72cb058c9db8c6fe96e2e4c37adce3bf9ab46b81ecbc340f8be547bdc0b
+  custom_nodes/h3_shot_director/README.md  22.7 KB (23254 B)  sha256:9f68b9a25154ded47f53dca67a09adf9c0234c4a5a65e8c1c03a8ce950a92f33
+  custom_nodes/h3_shot_director/tools/validate_pack.py  29.2 KB (29878 B)  sha256:0c59ba61f46cc1d6ff4ba5d78d2ebf6531ec3943d95d89af7a4826c416dc8da1
+  custom_nodes/h3_shot_director/vendor/minimax_motion_context/__init__.py  1.4 KB (1389 B)  sha256:095157467eb7aedffd6ee3187390425fc2b15058c7fe8330d6c60eaf583e7605
+  custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_context_patches.py  17.1 KB (17491 B)  sha256:9f653410be9542172ebb70536cec6113afdae0cccd4eaa828ed4dac069c63797
+  custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_latent_continue.py  21.9 KB (22449 B)  sha256:2debfdae437fe1aa26e1bd6dc0f6b806760c8f8420f497421d5b25b8ca12d63d
+  custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_motion_context.py  30.3 KB (31012 B)  sha256:f74317d701e7a250b4594fa58e990c962e12b16feeaaecdafc6eacec58505c6e
+  custom_nodes/h3_shot_director/vendor/minimax_motion_context/segment_continuity_bridge.py  18.9 KB (19319 B)  sha256:efdcd8673942e58ea2c7c99b56180bb606c574791c3265499bdacc59750b8f9b
+  custom_nodes/h3_shot_director/web/h3_shot_director.js  212.4 KB (217531 B)  sha256:5b43fd563566125bc66e5f35661ab81b07692796b304bc82f589d3836b59c8e5
+  custom_nodes/h3_shot_director/web/h3sd_common.js  117.7 KB (120484 B)  sha256:fe4d5bfe0abaf8ee350dd39370b8502beb6434849a30bfdf70f50d0d01663df8
+  custom_nodes/h3_shot_director/web/h3sd_library.js  13.6 KB (13920 B)  sha256:2b8f4c050448ef25cecf917498d891b8499a46f3a4327e3f167656bd01fb82a0
+  custom_nodes/h3_shot_director/web/h3sd_materials.js  9.4 KB (9616 B)  sha256:1269bfb66721a5c0701afab84e2fe2bbcb8865ec8c23c82023a662faa5e43633
+  custom_nodes/h3_shot_director/web/h3sd_pack.js  18.6 KB (19013 B)  sha256:d4c99d0edde77c11fe3979db4bf4541439e5617ea39e9ed10cf930f9d5b1c4b6
+  custom_nodes/h3_shot_director/web/h3sd_pool.js  19.1 KB (19550 B)  sha256:090d0d78df7c7f5ec0d2a1104bb48271de8ec35ece0212e9eb8aea649b6544cd
+  custom_nodes/h3_shot_director/web/h3sd_usage.js  12.9 KB (13196 B)  sha256:7c8cd7c634d7007588b3bb5e1fafa09412f6f9c8b22699776d9320482f813af0
+
+== 工作流（user/default/workflows/）==
+  user/default/workflows/H3_多参音视频_完整工作流.json  23.6 KB (24170 B)  sha256:d92cc0f1051b0d3e704948d60e3dfd66ac9b453dd380020d94b6779b25845250
+  user/default/workflows/H3_尾帧音视频_完整工作流.json  14.7 KB (15023 B)  sha256:8b09ab0f2b0fcb8857ac392e0c9a0e54f2c6257f4b12ce29e60f52b731f7eea8
+  user/default/workflows/H3_文生音视频_完整工作流.json  13.7 KB (14060 B)  sha256:3aa1b0fa3fff41f2a73cbc97a4e93a036953e0cd6f3fbe1b53c4c1733dcde1b5
+  user/default/workflows/H3_镜导台.json  4.1 KB (4179 B)  sha256:3c81f46fe1bc7bd47435b4ec5e417d52943e74831619797b24f57ae9b8f578a6
+  user/default/workflows/H3_首尾帧音视频_完整工作流.json  15.6 KB (16012 B)  sha256:e97fb4d5558816166580b9c5dc80d4f1501854debd510b8c50c78eab8ed61080
+  user/default/workflows/H3_首帧音视频_完整工作流.json  14.7 KB (15024 B)  sha256:18b8184a770f9f68b1c09711228e6d1ca75b81b5cb6ea63685017cf4f3329365
+
+== 模型 / 核心 / LoRA（models/）==
+  models/diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors  19.53 GB (20970379616 B)  抽样sha256:84f0095362c23ce0268cd87aa92b03e8880265c274b4fbe444d118cbc0619421  [必需] 多参主模型 Ref2VA
+  models/diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors  19.53 GB (20970379616 B)  抽样sha256:4e59048d70fe9d89a3364d1c93542146fbc6cf36f2183f52a454555a540c0cb6  [必需] 主模型 文生/首帧/首尾帧/尾帧
+  models/text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors  14.61 GB (15687142551 B)  抽样sha256:a4dea6552ec226bb2af7862f1f6cc4e1d16726c304e55ffc77f600ac11b5d810  [必需] 语言核心（文字编码）
+  models/vae/minimax_h3_video_vae_fp16.safetensors  4.85 GB (5207808496 B)  抽样sha256:e7c2aef267c227a5c0552209004eb017e329d67f18b3e9336bdb2074e9d11b20  [必需] 视觉核心（视频 VAE）
+  models/vae/minimax_h3_audio_vae_fp32.safetensors  577.2 MB (605254808 B)  抽样sha256:a8203d3539b5c320a32c014bf0731c0f3264b44b68e8883190d3e64b14460c6c  [必需] 声音核心（音频 VAE）
+  models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors  1.82 GB (1956193000 B)  抽样sha256:39497e858e9cd3098f93b8b9921f91772fac1268f87761931997333af81c077d  [可选] Turbo 4 步（多参加速）
+  models/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors  1.82 GB (1956193000 B)  抽样sha256:66e6c2cf794b558c0d9954bde6a9ffcba35795723b70fb17f0fdceb94097b4f5  [可选] Turbo 8 步（其余四模式加速）
+
+合计体积：62.73 GB
+
+必需 = 缺了对应模式跑不了；可选 = Turbo 加速权重，不装也能跑（按自己设的步数走）。

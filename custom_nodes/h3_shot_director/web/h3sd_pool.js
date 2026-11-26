@@ -1,0 +1,461 @@
+/* ShotDirector / H3镜导台 · 素材库（项目素材面板）
+ *
+ * 顶栏「素材库」按钮打开这个面板。面板里**没有左侧目录树**：
+ * 只列出当前项目 input 目录里的素材，缩略图网格摆开。
+ *
+ * 三种操作：
+ *   · 上传素材：系统文件选择器 → 复制进项目文件夹（重名自动加 _1 / _2）→ 全部填入素材池；
+ *   · 删除：连磁盘上的文件一起删（本项目目录里的素材才给这个入口）；
+ *   · 移出素材库：只清素材池条目与镜头引用，磁盘文件保持不动。
+ */
+
+import {
+  PRODUCT_META,
+  alertDialog,
+  button,
+  confirmDialog,
+  el,
+  ensureModalStyles,
+  h3sdPost,
+  projectMaterialSubdir,
+  releaseMaterialSlot,
+  removeMaterialsFromState,
+  uploadIntoPool,
+  viewUrl,
+} from "./h3sd_common.js";
+
+import { openMaterialsDialog } from "./h3sd_materials.js";
+
+const STYLE_ID = "h3sd-pool-style";
+const KIND_LABELS = { image: "图片", video: "视频", audio: "声音" };
+/** 分栏：原版用「图 / 视 / 声」三个字，这里再补一个「全部」。 */
+const KIND_TABS = [
+  { key: "", label: "全部" },
+  { key: "image", label: "图" },
+  { key: "video", label: "视" },
+  { key: "audio", label: "声" },
+];
+/**
+ * 本项目目录的兜底前缀（启动时会用 /h3sd/meta 里的 import_subdir 覆盖）。
+ *
+ * 判断「是不是本项目的素材」主要看素材路径是不是落在当前项目目录里；
+ * 这个前缀只是项目没命名时的兜底。
+ */
+let PROJECT_OWNED_PREFIX = "H3ShotDirector/";
+
+function ensureStyles() {
+  ensureModalStyles();
+  if (document.getElementById(STYLE_ID)) return;
+  const style = el("style");
+  style.id = STYLE_ID;
+  style.textContent = [
+    ".h3sd-pool-card{width:min(960px,calc(100vw - 48px));height:min(620px,calc(100vh - 48px));display:grid;grid-template-rows:auto auto 1fr auto;border:1px solid #354e5d;border-radius:14px;overflow:hidden;background:#111a22;color:#edf2f4;box-shadow:0 24px 70px #000c}",
+    ".h3sd-pool-tabs{display:flex;gap:6px;flex-wrap:wrap}",
+    ".h3sd-pool-tab{border:1px solid #2b414f;border-radius:999px;background:#0e171d;color:#9fb0ba;font-size:12px;padding:4px 12px;cursor:pointer}",
+    ".h3sd-pool-tab.active{border-color:#65c8d8;color:#7ce9f8;background:#132430}",
+    ".h3sd-pool-grid{min-height:0;overflow:auto;padding:10px 12px;display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));grid-auto-rows:max-content;gap:10px;align-content:start}",
+    ".h3sd-pool-card-item{display:grid;grid-template-rows:96px auto auto;align-content:start;border:1px solid #2b414f;border-radius:8px;background:#0e171d;overflow:hidden}",
+    ".h3sd-pool-card-item.used{border-color:#3f6b7a}",
+    ".h3sd-pool-thumb{position:relative;height:96px;background:#18242d;color:#6f818d;font:700 11px ui-monospace,Consolas;overflow:hidden}",
+    ".h3sd-pool-thumb img,.h3sd-pool-thumb video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}",
+    ".h3sd-pool-thumb>span{display:grid;place-items:center;height:100%}",
+    ".h3sd-pool-name{margin:0;padding:6px 8px;font-size:11px;color:#b9c8cf;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".h3sd-pool-meta{padding:0 8px 4px;font-size:10px;color:#7d8f9b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}",
+    ".h3sd-pool-card-actions{display:flex;gap:6px;padding:0 8px 8px}",
+    ".h3sd-pool-card-actions button{flex:1;font-size:11px;padding:3px 6px}",
+    ".h3sd-pool-used{font-size:10px;color:#7ce9f8;margin-left:6px}",
+    ".h3sd-pool-target-note{color:#7ce9f8}",
+  ].join("\n");
+  document.head.appendChild(style);
+}
+
+/**
+ * 文件名去重（uniqueFileName）与上传流程（uploadIntoPool）已上移到 h3sd_common.js：
+ * 左栏（关键帧 / 参考素材区）与素材库共用同一条流程，行为从此一致。
+ */
+/**
+ * 打开素材库面板。
+ *
+ * @param {object} options
+ * @param {object} options.state   当前总控台状态
+ * @param {object} options.shot    当前镜头（用来标出「本镜已开」的素材）
+ * @param {string} options.group    当前左侧页签（images / videos / audios / keyframes）
+ * @param {function} options.onChange 绑定 / 移除后回调 (state)
+ */
+export function openPoolDialog({ state, shot, group = "images", onChange, target = null }) {
+  ensureStyles();
+  // target：这次弹窗是不是「锁定某个槽位」的替换操作。
+  //   { kind: "images", index: 0 }  → 参考图片1
+  //   { keyframe: "first_frame" }  → 首帧关键帧
+  // 不传 target 时行为与从前完全一样（顶栏「素材库」按钮的老用法）。
+  const targetKind = target && target.keyframe
+    ? "image"
+    : (({ images: "image", videos: "video", audios: "audio" })[target && target.kind] || "");
+  const targetName = target && target.keyframe
+    ? (target.keyframe === "first_frame" ? "首帧关键帧" : "尾帧关键帧")
+    : target && target.kind
+      ? `参考${(({ images: "图片", videos: "视频", audios: "声音" })[target.kind] || "")}${Number(target.index) + 1}`
+      : "";
+  PROJECT_OWNED_PREFIX = `${PRODUCT_META.import_subdir || PROJECT_OWNED_PREFIX}`;
+  let kindFilter = "";
+  let query = "";
+  /** 范围：只看当前项目目录，还是看素材池里的全部。 */
+  let scope = "project";
+  /** 当前项目的素材目录（input/<项目>/）。 */
+  let projectSubfolder = "";
+
+  const overlay = el("div", "h3sd-modal");
+  const card = el("section", "h3sd-pool-card");
+  const head = el("header", "h3sd-modal-head");
+  const title = el("h2", "", targetName ? `素材库 · 替换${targetName}` : "素材库");
+  title.append(el("small", "", "　当前项目目录里的素材。上传的文件会复制进项目文件夹，重名自动加 _1 / _2。"));
+  if (targetName) {
+    title.append(el("small", "h3sd-pool-target-note", `　本次操作将替换：${targetName}`));
+  }
+  const closeButton = button("h3sd-btn", "关闭", () => overlay.remove());
+  head.append(title, closeButton);
+
+  const tools = el("div", "h3sd-modal-tools");
+  const tabs = el("div", "h3sd-pool-tabs");
+  const search = el("input");
+  search.type = "search";
+  search.placeholder = "按文件名或别名搜索…";
+  const scopeSelect = el("select");
+  const scopeProject = el("option");
+  scopeProject.value = "project";
+  scopeProject.textContent = "本项目目录";
+  const scopeAll = el("option");
+  scopeAll.value = "all";
+  scopeAll.textContent = "素材池全部";
+  scopeSelect.append(scopeProject, scopeAll);
+  scopeSelect.value = scope;
+  const uploadButton = button("h3sd-btn primary", "上传素材", () => pickFiles());
+  const browseButton = button("h3sd-btn", "从项目文件夹批量添加", () => openProjectFiles());
+  tools.append(tabs, search, scopeSelect, uploadButton, browseButton);
+
+  const grid = el("div", "h3sd-pool-grid");
+  const foot = el("footer", "h3sd-modal-foot");
+  const footNote = el("small", "", "");
+  foot.append(footNote, button("h3sd-btn", "关闭", () => overlay.remove()));
+
+  search.addEventListener("input", () => {
+    query = search.value.trim().toLowerCase();
+    renderList();
+  });
+  scopeSelect.addEventListener("change", () => {
+    scope = scopeSelect.value;
+    renderList();
+  });
+
+  /** 这份素材是不是当前项目目录里的。 */
+  function isProjectOwned(entry) {
+    const filename = String(entry?.filename ?? "").replaceAll("\\", "/");
+    if (projectSubfolder) return filename.startsWith(`${projectSubfolder}/`);
+    return filename.startsWith(PROJECT_OWNED_PREFIX);
+  }
+
+  /** 这份素材在本镜是不是已经开着。 */
+  function usedLabel(entry) {
+    for (const key of ["images", "videos", "audios"]) {
+      for (const slot of shot?.assets?.[key] ?? []) {
+        if (slot.pool_id === entry.id && slot.enabled) return "本镜已开";
+        if (slot.pool_id === entry.id) return "本镜已选";
+      }
+    }
+    return "";
+  }
+
+  /**
+   * 上传：系统文件选择器 → 复制进项目文件夹 → 全部填入素材池。
+   *
+   * 重名的文件在落盘前先改名（_1 / _2），避免把项目目录里的旧文件覆盖掉。
+   */
+  async function pickFiles() {
+    const input = el("input");
+    input.type = "file";
+    input.accept = targetKind
+      ? ({ image: "image/*", video: "video/*", audio: "audio/*" }[targetKind] || "image/*,video/*,audio/*")
+      : "image/*,video/*,audio/*";
+    // 替换模式只收一个文件：一次传几个，不知道该替换哪一个。
+    input.multiple = !target;
+    input.addEventListener("change", async () => {
+      const files = [...(input.files ?? [])];
+      if (!files.length) return;
+      uploadButton.disabled = true;
+      try {
+        const subfolder = await projectMaterialSubdir(state.project?.name ?? "");
+        let pool = state.materials?.pool ?? [];
+        const added = [];
+        for (const file of files) {
+          // 与左栏共用同一条上传流程：重名去重 → 复制进项目文件夹 → 写进素材池。
+          const result = await uploadIntoPool(file, { kind: "", subfolder, pool });
+          pool = result.pool;
+          added.push(result.entry);
+        }
+        state.materials.pool = pool;
+        onChange?.(state);
+        renderList();
+        footNote.textContent = `已上传 ${added.length} 项到项目文件夹`;
+        // 替换模式：上传的就是这一份，直接落到目标槽位。
+        if (target && added.length === 1) {
+          await applyToTarget(added[0]);
+        }
+      } catch (error) {
+        await alertDialog({ title: "上传失败", message: `上传失败：${error?.message ?? error}` });
+      } finally {
+        uploadButton.disabled = false;
+      }
+    });
+    input.click();
+  }
+
+  /** 从项目文件夹里批量挑（项目目录内的文件，只引用不复制）。 */
+  function openProjectFiles() {
+    openMaterialsDialog({
+      state,
+      onImport: (pool, added) => {
+        state.materials.pool = pool;
+        onChange?.(state);
+        renderList();
+        footNote.textContent = `已加入 ${added?.length ?? 0} 项素材`;
+      },
+    });
+  }
+
+  /**
+   * 行内入口：本项目目录里的＝删除（连磁盘文件一起删），其余＝移出（只清引用）。
+   */
+  function removeEntry(entry) {
+    const owned = isProjectOwned(entry);
+    confirmDialog({
+      title: owned ? "删除素材" : "从素材库移除",
+      message: owned
+        ? [
+            `确认删除「${entry.filename}」？`,
+            "",
+            "磁盘上的文件会被真删除，素材池条目与各镜头里的引用也会一并解除。",
+            "",
+            "此操作不可撤销。",
+          ].join("\n")
+        : [
+            `确认把「${entry.filename}」移出素材库？`,
+            "",
+            "只解除素材池条目与各镜头里的引用，磁盘上的文件保持不动。",
+          ].join("\n"),
+      confirmText: owned ? "删除文件" : "移出",
+      danger: true,
+    }).then(async (confirmed) => {
+      if (!confirmed) return;
+      if (owned) {
+        try {
+          const result = await h3sdPost("/h3sd/materials/delete", { files: [entry.filename], root: "" });
+          const failed = result?.failed ?? [];
+          if (failed.length) {
+            await alertDialog({
+              title: "删除没有全部成功",
+              message: `这些文件没能删掉：\n${failed.map((item) => `· ${item?.filename ?? item}`).join("\n")}\n素材池条目与引用保持原样。`,
+            });
+            return;
+          }
+          removeMaterialsFromState(state, [entry.filename]);
+          onChange?.(state);
+          renderList();
+          footNote.textContent = `已删除 ${entry.filename}（磁盘文件、池条目与镜头引用都已清掉）`;
+        } catch (error) {
+          await alertDialog({ title: "删除失败", message: `删除失败：${error?.message ?? error}` });
+        }
+        return;
+      }
+      removeMaterialsFromState(state, [entry.filename]);
+      onChange?.(state);
+      renderList();
+      footNote.textContent = `已移出 ${entry.filename}（磁盘文件保持不动）`;
+    });
+  }
+
+  function renderTabs() {
+    const pool = state.materials?.pool ?? [];
+    const counts = { image: 0, video: 0, audio: 0 };
+    for (const entry of pool) {
+      if (entry.kind in counts) counts[entry.kind] += 1;
+    }
+    tabs.replaceChildren();
+    for (const tab of KIND_TABS) {
+      const count = tab.key ? counts[tab.key] ?? 0 : pool.length;
+      const node = el("button", `h3sd-pool-tab${kindFilter === tab.key ? " active" : ""}`, `${tab.label}${count}`);
+      node.addEventListener("click", () => {
+        kindFilter = tab.key;
+        renderList();
+      });
+      tabs.appendChild(node);
+    }
+  }
+
+  /**
+   * 把素材落到目标槽位（替换语义）。
+   *
+   * 替换**不受「下一个空闲槽位」逻辑与槽位上限影响**：替换不是新增。
+   * 但同一份素材不能同时占两个位 —— 它要是已经占了本镜的别的槽位，先解绑那个。
+   *
+   * @param {object} entry 素材池条目
+   */
+  async function applyToTarget(entry) {
+    const current = shot;
+    if (!current || !target || !entry) return;
+    const kind = entry.kind ?? "image";
+    if (targetKind && kind !== targetKind) {
+      await alertDialog({
+        title: "素材类型不对",
+        message: `这个槽位只接受${KIND_LABELS[targetKind] ?? targetKind}素材，这一份是${KIND_LABELS[kind] ?? kind}。`,
+      });
+      return;
+    }
+    const slot = targetSlotOf(current);
+    if (!slot) {
+      await alertDialog({ title: "槽位不存在", message: "这个槽位已经不在了，请重试。" });
+      return;
+    }
+    releaseOtherSlots(current, entry.id, slot);
+    slot.pool_id = entry.id;
+    slot.enabled = true;
+    onChange?.(state);
+    renderList();
+    overlay.remove();
+  }
+
+  /**
+   * 目标槽位对象：参考位是数组里的一项，关键帧是单独的对象。
+   *
+   * @param {object} current 当前分镜
+   * @returns {object|null}
+   */
+  function targetSlotOf(current) {
+    if (target.keyframe) {
+      const assets = current.assets ?? (current.assets = {});
+      return assets[target.keyframe] ?? (assets[target.keyframe] = { pool_id: "", enabled: false });
+    }
+    const slots = current.assets?.[target.kind] ?? [];
+    return slots[Number(target.index)] ?? null;
+  }
+
+  /**
+   * 同一份素材不能占两个位：把它在本镜其它槽位上的占用先解绑。
+   *
+   * @param {object} current 当前分镜
+   * @param {string} poolId 素材池 id
+   * @param {object} keepSlot 要保留（正在写入）的槽位
+   */
+  function releaseOtherSlots(current, poolId, keepSlot) {
+    for (const group of ["images", "videos", "audios"]) {
+      const slots = current.assets?.[group] ?? [];
+      const taken = slots.some((slot) => slot !== keepSlot && slot.pool_id === poolId);
+      if (taken) {
+        releaseMaterialSlot(current, poolId);
+        break;
+      }
+    }
+    for (const key of ["first_frame", "last_frame"]) {
+      const slot = current.assets?.[key];
+      if (slot && slot !== keepSlot && slot.pool_id === poolId) {
+        slot.pool_id = "";
+        slot.enabled = false;
+      }
+    }
+  }
+
+  function renderList() {
+    renderTabs();
+    grid.replaceChildren();
+    const pool = state.materials?.pool ?? [];
+    const items = pool.filter((entry) => {
+      if (kindFilter && entry.kind !== kindFilter) return false;
+      if (scope === "project" && projectSubfolder && !isProjectOwned(entry)) return false;
+      if (!query) return true;
+      const haystack = `${entry.filename} ${entry.alias ?? ""}`.toLowerCase();
+      return haystack.includes(query);
+    });
+    if (!items.length) {
+      grid.append(
+        el(
+          "div",
+          "h3sd-modal-empty",
+          pool.length
+            ? "没有匹配的素材，换个关键字或类型试试。"
+            : "素材库里还没有素材。点「上传素材」把文件复制进项目文件夹。",
+        ),
+      );
+      footNote.textContent = pool.length ? `素材池共 ${pool.length} 项｜当前显示 ${items.length} 项` : "素材池共 0 项";
+      return;
+    }
+    for (const entry of items) {
+      const item = el("article", "h3sd-pool-card-item");
+      const used = usedLabel(entry);
+      if (used) item.classList.add("used");
+      const thumb = el("div", "h3sd-pool-thumb");
+      if (entry.kind === "image") {
+        const image = el("img");
+        image.src = viewUrl(entry.filename);
+        image.alt = entry.alias ?? entry.filename;
+        image.loading = "lazy";
+        thumb.appendChild(image);
+      } else if (entry.kind === "video") {
+        const video = el("video");
+        video.src = viewUrl(entry.filename);
+        video.muted = true;
+        video.preload = "metadata";
+        thumb.appendChild(video);
+      } else {
+        thumb.append(el("span", "", "♪"));
+      }
+      const name = el("p", "h3sd-pool-name", `@${entry.alias ?? ""}`);
+      if (used) name.append(el("span", "h3sd-pool-used", used));
+      const meta = el("div", "h3sd-pool-meta", `${KIND_LABELS[entry.kind] ?? entry.kind} · ${entry.filename ?? ""}`);
+      const owned = isProjectOwned(entry);
+      const actions = el("div", "h3sd-pool-card-actions");
+      if (target) {
+        const useButton = button("h3sd-btn primary", "用于此槽位", () => applyToTarget(entry));
+        const kindOk = !targetKind || (entry.kind ?? "image") === targetKind;
+        if (kindOk) {
+          useButton.title = `把这份素材放进${targetName}`;
+        } else {
+          useButton.disabled = true;
+          useButton.title = `这个槽位只接受${KIND_LABELS[targetKind] ?? targetKind}素材`;
+        }
+        actions.append(useButton);
+      }
+      const removeButton = button(`h3sd-btn ${owned ? "danger" : ""}`, owned ? "删除" : "移出", () => {
+        removeEntry(entry);
+      });
+      removeButton.title = owned
+        ? "删除这个素材：磁盘文件、素材池条目与镜头引用一起清掉"
+        : "从素材库移出：只清条目与引用，磁盘文件保持不动";
+      actions.append(removeButton);
+      item.append(thumb, name, meta, actions);
+      grid.appendChild(item);
+    }
+    footNote.textContent = `素材池共 ${pool.length} 项｜当前显示 ${items.length} 项`;
+  }
+
+  card.append(head, tools, grid, foot);
+  overlay.appendChild(card);
+  overlay.addEventListener("pointerdown", (event) => {
+    if (event.target === overlay) overlay.remove();
+  });
+  overlay.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") overlay.remove();
+  });
+  document.body.appendChild(overlay);
+  renderTabs();
+  renderList();
+  // 项目目录由后端给（input/<项目名>/），前端不复刻清洗规则。
+  projectMaterialSubdir(state.project?.name ?? "")
+    .then((subfolder) => {
+      projectSubfolder = String(subfolder ?? "");
+      renderList();
+    })
+    .catch(() => {
+      projectSubfolder = "";
+    });
+  search.focus();
+  return overlay;
+}

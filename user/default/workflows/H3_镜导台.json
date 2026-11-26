@@ -1,0 +1,85 @@
+{
+  "last_node_id": 1,
+  "last_link_id": 0,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "H3-ShotDirector",
+      "pos": [
+        80,
+        80
+      ],
+      "size": [
+        560,
+        340
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "最终视频",
+          "type": "VIDEO",
+          "links": []
+        },
+        {
+          "name": "成片画面",
+          "type": "IMAGE",
+          "links": []
+        },
+        {
+          "name": "成片声音",
+          "type": "AUDIO",
+          "links": []
+        },
+        {
+          "name": "本镜生成报告",
+          "type": "STRING",
+          "links": []
+        },
+        {
+          "name": "逐镜计划摘要",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3-ShotDirector"
+      },
+      "widgets_values": [
+        "{\"globals\":{\"acceleration\":\"自动（推荐）\",\"aspect_ratio\":\"16:9 横屏\",\"auto_fill_missing\":true,\"balance_audio_visual\":true,\"duration_seconds\":5.0,\"gpu_profile\":\"自动检测GPU\",\"mode\":\"T2VA\",\"model_files\":{\"audio\":\"\",\"language\":\"\",\"lora_fl2va\":\"\",\"lora_ref2va\":\"\",\"main_fl2va\":\"\",\"main_ref2va\":\"\",\"vision\":\"\"},\"model_profile\":\"standard\",\"mute\":false,\"prompt_text\":\"\",\"reference_quality\":\"match\",\"resolution\":\"480p\",\"scheduler\":\"官方基准（推荐先测）\",\"seed\":-1,\"steps\":12,\"unload_between_shots\":\"自动（模式家族变化时）\"},\"materials\":{\"pool\":[]},\"product_version\":\"4.0\",\"project\":{\"episode\":1,\"name\":\"\",\"scene\":1},\"run_plan\":\"all\",\"schema\":\"h3-shot-director/control-desk-v2.0\",\"shots\":[{\"advanced_supplement\":\"\",\"assets\":{\"audios\":[{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"}],\"first_frame\":{\"enabled\":false,\"pool_id\":\"\"},\"images\":[{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"}],\"last_frame\":{\"enabled\":false,\"pool_id\":\"\"},\"videos\":[{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"},{\"enabled\":false,\"pool_id\":\"\"}]},\"camera\":{\"grid_order\":\"从左到右、从上到下\",\"motion_strength\":\"自动/未指定\",\"movement\":\"自动/未指定\",\"n_grid\":\"不使用N宫格\",\"shot_size\":\"自动/未指定\",\"speed\":\"自动/未指定\"},\"continuity\":{\"first_frame_pool_id\":\"\",\"mode\":\"纯多参切帧\"},\"director_draft\":\"\",\"id\":\"shot-1\",\"input_style\":\"natural\",\"last_output\":null,\"mode\":\"Ref2VA\",\"negative\":\"人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印\",\"production\":{\"aspect_ratio\":null,\"duration_seconds\":null,\"mute\":null,\"reference_quality\":null,\"resolution\":null,\"scheduler\":null,\"seed\":null,\"steps\":null},\"prompt_text\":\"\",\"sound\":{\"enabled\":true,\"environment\":\"\",\"music\":\"\"},\"status\":\"pending\",\"title\":\"镜头1\",\"usage\":{\"ambient\":[],\"background\":[],\"character\":[]}}],\"ui\":{\"active_asset_tab\":\"images\",\"active_shot\":\"shot-1\",\"advanced_open\":false,\"focus_index\":1}}"
+      ],
+      "title": "ShotDirector｜H3镜导台",
+      "color": "#2f5d75",
+      "bgcolor": "#1d3d4c"
+    }
+  ],
+  "links": [],
+  "groups": [
+    {
+      "id": 1,
+      "title": "H3 镜导台｜多分镜、逐镜参数、上下镜衔接、批量素材与成片库",
+      "bounding": [
+        0,
+        0,
+        720,
+        480
+      ],
+      "color": "#2f5d75",
+      "font_size": 24,
+      "flags": {}
+    }
+  ],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.7,
+      "offset": [
+        40,
+        40
+      ]
+    }
+  },
+  "version": 0.4
+}

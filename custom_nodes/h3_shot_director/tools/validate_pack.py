@@ -1,0 +1,789 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""导演包结构与相容性校验器（**只查不改**）。
+
+用法：
+    python scripts/validate_pack.py <包.zip>
+    python scripts/validate_pack.py <包.zip> --json
+
+退出码：
+    0 = 没有 ERROR（WARN 不影响退出码）
+    1 = 有 ERROR
+    2 = 包打不开 / 参数不对
+
+只依赖标准库（zipfile / json / argparse），Windows 与 Linux 都能直接跑。
+校验规则全部对齐扩展源码：
+    custom_nodes/h3_shot_director/control_desk_director_pack.py   包结构与读哪些字段
+    custom_nodes/h3_shot_director/control_desk_state.py            镜头模式、衔接锁定、取值范围
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import zipfile
+from typing import Any
+
+# --------------------------------------------------------------------------- #
+# 规则表（与扩展源码保持一致）
+# --------------------------------------------------------------------------- #
+PACK_FORMAT = "h3sd-director-pack"
+PACK_VERSION = 1
+PACK_SCHEMA = "h3sd-director-pack/1.0"
+
+MODES = ("T2VA", "I2VA", "FL2VA", "L2VA", "Ref2VA")
+
+CONTINUITY_MODES = ("独立分镜", "多参续镜", "首帧续镜", "尾帧续镜", "高级多参续镜")
+CONTINUITY_MODE_LOCKS = {
+    "多参续镜": ("Ref2VA",),
+    "高级多参续镜": ("Ref2VA",),
+    "首帧续镜": ("I2VA",),
+    "尾帧续镜": ("L2VA",),
+    "独立分镜": MODES,
+}
+
+CONTEXT_FRAME_CHOICES = (5, 22, 39, 56)
+CONTEXT_MODES = ("guide", "continue")
+MIN_CONTEXT_REDRAW = 0.0
+MAX_CONTEXT_REDRAW = 0.95
+
+MAX_DURATION_SECONDS = 15.0
+MIN_REFERENCE_SECONDS = 2.0
+MAX_REFERENCE_FILES = 12
+
+SECTION_KEYS = (
+    "subject_definitions",
+    "summary",
+    "retention_analysis",
+    "detailed_description",
+    "overall_soundscape",
+    "non_diegetic_music",
+)
+EXTRA_SECTION_KEYS = ("character_scene_fusion", "scene_and_props")
+
+MATERIAL_KINDS = ("image", "video", "audio")
+ROLE_BUCKET = {
+    "主角身份": "character",
+    "配角/对手": "character",
+    "角色": "character",
+    "人物": "character",
+    "场景环境": "background",
+    "服装造型": "background",
+    "关键道具": "background",
+    "表情状态": "background",
+    "画风材质": "background",
+    "光影色调": "background",
+    "分镜图/N宫格": "background",
+    "环境/背景声": "ambient",
+    "独立参考声音": "ambient",
+}
+USAGE_BUCKETS = ("character", "background", "ambient")
+
+#: 自产包里「只写不读」的字段：写了不会报错，但导入后没有对应落位。
+WRITE_ONLY_GROUP_FIELDS = ("keyframes", "loras", "timeline")
+
+
+# --------------------------------------------------------------------------- #
+# 结果收集
+# --------------------------------------------------------------------------- #
+class Report:
+    def __init__(self) -> None:
+        self.items: list[dict[str, str]] = []
+
+    def ok(self, code: str, message: str) -> None:
+        self.items.append({"level": "OK", "code": code, "message": message})
+
+    def info(self, code: str, message: str) -> None:
+        """已知无害的事实（只写不读的字段等）：说明一下，不算问题。"""
+
+        self.items.append({"level": "INFO", "code": code, "message": message})
+
+    def warn(self, code: str, message: str) -> None:
+        self.items.append({"level": "WARN", "code": code, "message": message})
+
+    def error(self, code: str, message: str) -> None:
+        self.items.append({"level": "ERROR", "code": code, "message": message})
+
+    @property
+    def errors(self) -> int:
+        return sum(1 for item in self.items if item["level"] == "ERROR")
+
+    @property
+    def warnings(self) -> int:
+        return sum(1 for item in self.items if item["level"] == "WARN")
+
+    @property
+    def infos(self) -> int:
+        return sum(1 for item in self.items if item["level"] == "INFO")
+
+    def dump(self) -> None:
+        for item in self.items:
+            print(f"[{item['level']:<5}] {item['code']:<8} {item['message']}")
+
+
+def _as_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _as_int(value: Any) -> int | None:
+    number = _as_number(value)
+    if number is None:
+        return None
+    if abs(number - round(number)) > 1e-9:
+        return None
+    return int(round(number))
+
+
+def _is_bool(value: Any) -> bool:
+    return isinstance(value, bool)
+
+
+# --------------------------------------------------------------------------- #
+# 校验主体
+# --------------------------------------------------------------------------- #
+def validate_pack(path: str) -> Report:
+    report = Report()
+
+    try:
+        archive = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError) as error:
+        report.error("ZIP", f"这不是一个可读的 ZIP 包：{error}")
+        return report
+
+    with archive:
+        names = archive.namelist()
+        name_set = set(names)
+
+        manifest = _read_json(archive, "pack.json", report)
+        if manifest is None:
+            report.error("PACK", "包缺少 pack.json（或内容不是合法 JSON）：自产包格式必须带这个清单")
+            return report
+        if not isinstance(manifest, dict):
+            report.error("PACK", "pack.json 的顶层必须是对象")
+            return report
+
+        _check_manifest(manifest, report)
+        _check_shared_params(archive, manifest, report)
+        groups = _check_group_files(archive, names, report)
+        _check_globals(manifest, report)
+
+        seen_index: dict[int, str] = {}
+        for order, (group_name, group) in enumerate(groups, start=1):
+            _check_group(group_name, group, order, report, seen_index)
+
+        if seen_index:
+            indexes = sorted(seen_index)
+            if indexes != list(range(1, len(indexes) + 1)):
+                report.error(
+                    "IDX",
+                    "镜头序号必须从 1 开始连续：现在是 "
+                    + ", ".join(str(item) for item in indexes),
+                )
+            else:
+                report.ok("IDX", f"镜头序号连续：1 – {len(indexes)}")
+
+        _check_cross_shot(groups, report)
+
+    return report
+
+
+def _read_json(archive: zipfile.ZipFile, name: str, report: Report) -> Any:
+    try:
+        raw = archive.read(name)
+    except KeyError:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as error:
+        report.error("JSON", f"{name} 不是合法的 UTF-8 JSON：{error}")
+        return None
+
+
+def _check_manifest(manifest: dict[str, Any], report: Report) -> None:
+    fmt = str(manifest.get("format") or "")
+    if fmt == PACK_FORMAT:
+        report.ok("FMT", "pack.json 的 format 正确")
+    elif fmt:
+        report.error(
+            "FMT",
+            f"pack.json 的 format 是「{fmt}」，自产包必须写「{PACK_FORMAT}」；"
+            f"导入端会当成第三方包或时间轴包处理",
+        )
+    else:
+        report.error("FMT", f"pack.json 缺少 format，必须写「{PACK_FORMAT}」")
+
+    version = manifest.get("formatVersion")
+    if version == PACK_VERSION:
+        report.ok("VER", "formatVersion 正确")
+    else:
+        report.warn("VER", f"formatVersion 建议写 {PACK_VERSION}，现在写的是 {version!r}")
+
+    schema = str(manifest.get("schema") or "")
+    if schema == PACK_SCHEMA:
+        report.ok("SCH", "schema 正确")
+    else:
+        report.warn("SCH", f"schema 建议写「{PACK_SCHEMA}」，现在写的是「{schema}」")
+
+    project = str((manifest.get("project") or {}).get("name") or "")
+    if project:
+        report.ok("PRJ", f"项目名：{project}")
+    else:
+        report.warn(
+            "PRJ",
+            "项目名为空：导入端会用「导入项目」兜底，素材会落到 input/H3ShotDirector/导入项目/",
+        )
+
+
+def _check_shared_params(archive: zipfile.ZipFile, manifest: dict[str, Any], report: Report) -> None:
+    payload = _read_json(archive, "shared_params/shared_params.json", report)
+    if payload is None:
+        report.warn(
+            "SHARED",
+            "包内没有 shared_params/shared_params.json：全局提示词无处落位",
+        )
+        return
+    if not isinstance(payload, dict):
+        report.error("SHARED", "shared_params/shared_params.json 的顶层必须是对象")
+        return
+
+    text = str(payload.get("prompt_text") or payload.get("prompt") or "")
+    if text:
+        report.ok("SHARED", f"全局提示词已写（{len(text)} 字），走独立通道落位")
+    else:
+        report.warn("SHARED", "shared_params/shared_params.json 里没有 prompt_text：全局提示词为空")
+
+    only_prompt = [
+        key
+        for key in payload
+        if key not in ("prompt_text", "prompt", "commonEnabled")
+        and payload.get(key) not in (None, "", False, 0)
+    ]
+    if only_prompt:
+        report.info(
+            "SHARED",
+            "shared_params 里的 "
+            + ", ".join(sorted(only_prompt))
+            + " 在自产包导入端不会被读取（只读 prompt_text）；全局参数请写进 pack.json 的 globals",
+        )
+
+    globals_prompt = str((manifest.get("globals") or {}).get("prompt_text") or "")
+    if text and globals_prompt and text.strip() != globals_prompt.strip():
+        report.warn(
+            "SHARED",
+            "全局提示词在 shared_params 与 pack.json/globals 里两处内容不同：导入端以 shared_params 为准",
+        )
+
+
+def _check_globals(manifest: dict[str, Any], report: Report) -> None:
+    globals_block = manifest.get("globals")
+    if not isinstance(globals_block, dict):
+        report.warn("GLOB", "pack.json 里没有 globals：全局参数全部保持本机原样")
+        return
+
+    seed = globals_block.get("seed")
+    if seed is None:
+        report.warn("GLOB", "globals.seed 没有写：导入端保持本机种子")
+    else:
+        number = _as_int(seed)
+        if number is None:
+            report.error("GLOB", f"globals.seed 必须是整数，现在写的是 {seed!r}")
+        elif number < 0:
+            report.ok("GLOB", f"globals.seed = {number}：负数＝每次随机")
+        else:
+            report.ok("GLOB", f"globals.seed = {number}：非负数＝固定种子（可复现）")
+
+    continuity = str(globals_block.get("continuity_mode") or "")
+    if continuity:
+        if continuity in CONTINUITY_MODES:
+            report.warn(
+                "GLOB",
+                f"globals.continuity_mode =「{continuity}」在自产包导入端**不会落位**"
+                "（全局衔接方式不随包走）；每镜都要写死 continuity.mode",
+            )
+        else:
+            report.error(
+                "GLOB",
+                f"globals.continuity_mode =「{continuity}」不是合法的衔接方式（"
+                + " / ".join(CONTINUITY_MODES)
+                + "）",
+            )
+
+    # globals 里哪些键会被导入端落位：只有这八个（加 Turbo 权重）。
+    if globals_block.get("duration_seconds") not in (None, "", False, 0):
+        report.warn(
+            "GLOB",
+            "globals.duration_seconds 在自产包导入端不会落位"
+            "（全局时长不随包走，逐镜时长才落位）",
+        )
+    for key in ("context_frames", "context_mode", "context_redraw", "keep_tail", "reference_prev", "gpu_profile"):
+        if globals_block.get(key) not in (None, "", False, 0):
+            report.info(
+                "GLOB",
+                f"globals.{key} 在自产包导入端不会落位（只写不读）",
+            )
+
+
+def _check_group_files(
+    archive: zipfile.ZipFile, names: list[str], report: Report
+) -> list[tuple[str, dict[str, Any]]]:
+    group_names = [name for name in names if name.endswith("group.json")]
+    if not group_names:
+        report.error("GROUP", "包里没有任何 group.json：没有镜头可导入")
+        return []
+    report.ok("GROUP", f"找到 {len(group_names)} 个 group.json")
+
+    groups: list[tuple[str, dict[str, Any]]] = []
+    for name in sorted(group_names):
+        payload = _read_json(archive, name, report)
+        if payload is None:
+            report.error("GROUP", f"{name} 读不出来或不是合法 JSON")
+            continue
+        if not isinstance(payload, dict):
+            report.error("GROUP", f"{name} 的顶层必须是对象")
+            continue
+        groups.append((name, payload))
+    return groups
+
+
+def _check_group(
+    group_name: str,
+    group: dict[str, Any],
+    order: int,
+    report: Report,
+    seen_index: dict[int, str],
+) -> None:
+    label = group_name.rsplit("/", 1)[-2] if "/" in group_name else group_name
+    index = _as_int(group.get("index"))
+    title = str(group.get("title") or "")
+    if index is None:
+        report.error("IDX", f"{group_name}：index 必须是正整数，现在写的是 {group.get('index')!r}")
+    else:
+        if index in seen_index:
+            report.error(
+                "IDX",
+                f"{group_name}：index {index} 与 {seen_index[index]} 重复",
+            )
+        else:
+            seen_index[index] = group_name
+        if label.isdigit() and int(label) != index:
+            report.warn(
+                "IDX",
+                f"{group_name}：目录编号 {label} 与 index {index} 不一致（导入按 index 排序，目录会错位）",
+            )
+
+    if not title:
+        report.warn("TITLE", f"{group_name}：没有 title，导入后显示为「镜头{index or order}」")
+
+    mode = str(group.get("mode") or "")
+    if mode not in MODES:
+        report.error(
+            "MODE",
+            f"{group_name}：mode =「{mode}」不是合法的镜头模式（"
+            + " / ".join(MODES)
+            + "）",
+        )
+    else:
+        report.ok("MODE", f"{group_name}：镜头模式 {mode}")
+
+    duration = _as_number(group.get("duration_seconds"))
+    if duration is None:
+        report.warn("DUR", f"{group_name}：没有 duration_seconds，导入后用全局时长")
+    elif not 0 < duration <= MAX_DURATION_SECONDS:
+        report.error(
+            "DUR",
+            f"{group_name}：duration_seconds = {duration} 超出 0 – {MAX_DURATION_SECONDS} 秒",
+        )
+    elif duration < MIN_REFERENCE_SECONDS:
+        report.warn(
+            "DUR",
+            f"{group_name}：duration_seconds = {duration} 秒短于 H3 要求的 {MIN_REFERENCE_SECONDS} 秒",
+        )
+
+    _check_prompt(group_name, group, report)
+    _check_continuity(group_name, group, mode, report)
+    _check_materials(group_name, group, mode, report)
+
+
+def _check_prompt(group_name: str, group: dict[str, Any], report: Report) -> None:
+    rows = group.get("prompt_rows")
+    has_rows = isinstance(rows, list) and len(rows) > 0
+    if rows is not None and not isinstance(rows, list):
+        report.error("PROMPT", f"{group_name}：prompt_rows 必须是数组")
+    elif has_rows:
+        for position, row in enumerate(rows, start=1):
+            if not isinstance(row, dict):
+                report.error("PROMPT", f"{group_name}：prompt_rows 第 {position} 项不是对象")
+                continue
+            if "text" not in row:
+                report.error("PROMPT", f"{group_name}：prompt_rows 第 {position} 项缺少 text")
+            for key in ("start", "end"):
+                if key in row and row[key] is not None and _as_number(row[key]) is None:
+                    report.error(
+                        "PROMPT",
+                        f"{group_name}：prompt_rows 第 {position} 项的 {key} 不是数字",
+                    )
+        report.ok("PROMPT", f"{group_name}：分行提示词 {len(rows)} 行（优先于 prompt 落位）")
+
+    prompt = group.get("prompt")
+    if prompt is not None and not isinstance(prompt, dict):
+        report.error("PROMPT", f"{group_name}：prompt 必须是对象")
+        prompt = None
+    if isinstance(prompt, dict):
+        unknown = [
+            key
+            for key in prompt
+            if key not in SECTION_KEYS and key not in EXTRA_SECTION_KEYS
+        ]
+        if unknown:
+            report.warn(
+                "PROMPT",
+                f"{group_name}：prompt 里有不认识的段名 {', '.join(sorted(unknown))}，不会被导入端使用",
+            )
+        detailed = str(prompt.get("detailed_description") or "")
+        if not detailed and not has_rows:
+            report.error(
+                "PROMPT",
+                f"{group_name}：提示词是空的（prompt.detailed_description 与 prompt_rows 都没内容）",
+            )
+        else:
+            report.ok("PROMPT", f"{group_name}：提示词正文已写（{len(detailed)} 字）")
+
+    if not has_rows and isinstance(prompt, dict):
+        for key in ("subject_definitions", "summary", "retention_analysis"):
+            if str(prompt.get(key) or "").strip():
+                report.warn(
+                    "PROMPT",
+                    f"{group_name}：prompt.{key} 不会直接落位（这三段按用途重生成，原文留在 prompt_raw）",
+                )
+
+
+def _check_continuity(
+    group_name: str, group: dict[str, Any], mode: str, report: Report
+) -> None:
+    continuity = group.get("continuity")
+    if continuity is None:
+        report.error(
+            "CONT",
+            f"{group_name}：没有 continuity 段：衔接方式没写死，"
+            "导入端会落到本机全局值或「多参续镜」，并静默改写镜头模式",
+        )
+        return
+    if not isinstance(continuity, dict):
+        report.error("CONT", f"{group_name}：continuity 必须是对象")
+        return
+
+    raw_mode = continuity.get("mode")
+    if raw_mode is None or not str(raw_mode).strip():
+        report.error(
+            "CONT",
+            f"{group_name}：continuity.mode 为空——全局衔接方式不随包落位，"
+            "必须每镜写死（例如「独立分镜」）",
+        )
+        effective = ""
+    else:
+        effective = str(raw_mode).strip()
+        if effective not in CONTINUITY_MODES:
+            report.error(
+                "CONT",
+                f"{group_name}：continuity.mode =「{effective}」不是合法的衔接方式（"
+                + " / ".join(CONTINUITY_MODES)
+                + "）",
+            )
+        else:
+            report.ok("CONT", f"{group_name}：衔接方式「{effective}」")
+            allowed = CONTINUITY_MODE_LOCKS.get(effective, ())
+            if mode in MODES and allowed and mode not in allowed:
+                report.error(
+                    "CONT",
+                    f"{group_name}：衔接方式「{effective}」只允许镜头模式 "
+                    + " / ".join(allowed)
+                    + f"，但包里写的是 {mode}——导入后会被提示冲突（生成前需逐条修改），"
+                    + f"请把 mode 改成 {allowed[0]}，或换一档衔接方式",
+                )
+            elif mode in MODES and allowed:
+                report.ok("CONT", f"{group_name}：镜头模式 {mode} 与衔接方式「{effective}」相容")
+
+    frames = continuity.get("context_frames")
+    if frames is not None:
+        number = _as_int(frames)
+        if number is None or number not in CONTEXT_FRAME_CHOICES:
+            report.warn(
+                "CONT",
+                f"{group_name}：context_frames = {frames!r} 不是 "
+                + " / ".join(str(item) for item in CONTEXT_FRAME_CHOICES)
+                + "，导入后会被吸附到最近的一档",
+            )
+    context_mode = continuity.get("context_mode")
+    if context_mode is not None and str(context_mode) not in CONTEXT_MODES:
+        report.warn(
+            "CONT",
+            f"{group_name}：context_mode =「{context_mode}」不是 guide / continue",
+        )
+    redraw = _as_number(continuity.get("context_redraw"))
+    if redraw is not None and not MIN_CONTEXT_REDRAW <= redraw <= MAX_CONTEXT_REDRAW:
+        report.warn(
+            "CONT",
+            f"{group_name}：context_redraw = {redraw} 超出 {MIN_CONTEXT_REDRAW} – {MAX_CONTEXT_REDRAW}",
+        )
+    if "keep_tail" in continuity and not _is_bool(continuity.get("keep_tail")) and continuity.get("keep_tail") is not None:
+        report.warn("CONT", f"{group_name}：keep_tail 应该是 true / false")
+
+    inert = [key for key in WRITE_ONLY_GROUP_FIELDS if key in group]
+    if inert:
+        report.info(
+            "CONT",
+            f"{group_name}："
+            + " / ".join(inert)
+            + " 在自产包导入端只写不读，不会落位",
+        )
+
+
+def _check_materials(
+    group_name: str, group: dict[str, Any], mode: str, report: Report
+) -> None:
+    references = group.get("references")
+    if references is None:
+        references = []
+    if not isinstance(references, list):
+        report.error("MAT", f"{group_name}：references 必须是数组")
+        references = []
+
+    material_ids: list[str] = []
+    for position, reference in enumerate(references, start=1):
+        if not isinstance(reference, dict):
+            report.error("MAT", f"{group_name}：references 第 {position} 项不是对象")
+            continue
+        material = str(reference.get("material") or "").strip()
+        if not material:
+            report.error(
+                "MAT",
+                f"{group_name}：references 第 {position} 项缺少 material（源素材 id）",
+            )
+        else:
+            material_ids.append(material)
+        file_name = str(reference.get("file") or "").strip()
+        if not file_name:
+            report.error(
+                "MAT",
+                f"{group_name}：references 第 {position} 项缺少 file（包内相对路径）",
+            )
+        kind = str(reference.get("kind") or "")
+        if kind and kind not in MATERIAL_KINDS:
+            report.warn(
+                "MAT",
+                f"{group_name}：references 第 {position} 项的 kind =「{kind}」不是 "
+                + " / ".join(MATERIAL_KINDS),
+            )
+
+    if len(references) > MAX_REFERENCE_FILES:
+        report.error(
+            "MAT",
+            f"{group_name}：参考素材 {len(references)} 个，超过 {MAX_REFERENCE_FILES} 个上限",
+        )
+
+    if mode == "Ref2VA" and not references:
+        report.error(
+            "MAT",
+            f"{group_name}：多参模式（Ref2VA）但没有任何参考素材，生成期会报"
+            "「是多参模式，但没有任何已启用的参考素材」",
+        )
+    if mode in MODES and mode != "Ref2VA" and references:
+        report.error(
+            "MAT",
+            f"{group_name}：{mode} 模式不会使用参考素材，导入后这些素材会被自动关掉",
+        )
+
+    usage = group.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        report.error("MAT", f"{group_name}：usage 必须是对象")
+        usage = None
+    if isinstance(usage, dict):
+        for bucket in USAGE_BUCKETS:
+            values = usage.get(bucket)
+            if values is None:
+                continue
+            if not isinstance(values, list):
+                report.error("MAT", f"{group_name}：usage.{bucket} 必须是数组")
+                continue
+            for value in values:
+                key = str(value)
+                if key not in material_ids:
+                    report.error(
+                        "MAT",
+                        f"{group_name}：usage.{bucket} 里的素材 id「{key}」"
+                        "没有在本镜 references 里声明，认不回素材",
+                    )
+
+    tweaks = group.get("usage_tweaks")
+    if tweaks is not None and not isinstance(tweaks, dict):
+        report.error("MAT", f"{group_name}：usage_tweaks 必须是对象")
+    elif isinstance(tweaks, dict):
+        for key in tweaks:
+            if str(key) not in material_ids:
+                report.error(
+                    "MAT",
+                    f"{group_name}：usage_tweaks 的键「{key}」不是本镜 references 里声明的素材 id",
+                )
+
+
+def _check_cross_shot(groups: list[tuple[str, dict[str, Any]]], report: Report) -> None:
+    """跨镜检查：同一个源素材 id 在各镜之间是否自相矛盾。
+
+    **同一个 id 指向不同文件是正常的**——导出端本来就在每镜的目录里各放一份
+    副本（`asset_groups/01/Picture1.png`、`asset_groups/02/Picture1.png`），
+    导入端按源 id 认回来，第二份不会重复建池。所以这里只查真正矛盾的东西：
+    类型（kind）或别名（alias）在各镜之间对不上。
+    """
+
+    kinds_by_material: dict[str, set[str]] = {}
+    aliases_by_material: dict[str, set[str]] = {}
+    files_by_material: dict[str, set[str]] = {}
+
+    for group_name, group in groups:
+        references = group.get("references")
+        if not isinstance(references, list):
+            continue
+        for reference in references:
+            if not isinstance(reference, dict):
+                continue
+            material = str(reference.get("material") or "").strip()
+            if not material:
+                continue
+            file_name = str(reference.get("file") or "").strip()
+            if file_name:
+                files_by_material.setdefault(material, set()).add(file_name)
+            kind = str(reference.get("kind") or "").strip()
+            if kind:
+                kinds_by_material.setdefault(material, set()).add(kind)
+            alias = str(reference.get("alias") or "").strip()
+            if alias:
+                aliases_by_material.setdefault(material, set()).add(alias)
+
+    for material, kinds in sorted(kinds_by_material.items()):
+        if len(kinds) > 1:
+            report.error(
+                "MAT",
+                f"素材 id「{material}」在不同镜头的类型对不上："
+                + " / ".join(sorted(kinds))
+                + "——同一个 id 只能是同一种素材",
+            )
+    for material, aliases in sorted(aliases_by_material.items()):
+        if len(aliases) > 1:
+            report.warn(
+                "MAT",
+                f"素材 id「{material}」在不同镜头的别名对不上："
+                + " / ".join(sorted(aliases))
+                + "——别名是提示词里 @ 引用的名字，建议各镜保持一致",
+            )
+    shared = [
+        material
+        for material, file_names in sorted(files_by_material.items())
+        if len(file_names) > 1
+    ]
+    if shared:
+        report.ok(
+            "MAT",
+            "跨镜共用素材 "
+            + " / ".join(shared)
+            + "：各镜各有一份副本，按源 id 认回来，素材池里只会落一条",
+        )
+
+
+def check_files_exist(archive: zipfile.ZipFile, report: Report) -> None:
+    """素材实体是否真的在包里（需要打开着 archive 才有意义）。"""
+
+    name_set = set(archive.namelist())
+    for name in sorted(name_set):
+        if not name.endswith("group.json"):
+            continue
+        try:
+            group = json.loads(archive.read(name).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, KeyError):
+            continue
+        if not isinstance(group, dict):
+            continue
+        references = group.get("references")
+        if not isinstance(references, list):
+            continue
+        for reference in references:
+            if not isinstance(reference, dict):
+                continue
+            file_name = str(reference.get("file") or "").strip()
+            if not file_name:
+                continue
+            if file_name not in name_set:
+                report.error(
+                    "FILE",
+                    f"{name}：素材文件「{file_name}」不在包里（导入报告会报「素材实体缺失」）",
+                )
+
+
+# --------------------------------------------------------------------------- #
+# 入口
+# --------------------------------------------------------------------------- #
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="校验 H3镜导台 导演包（只查不改）",
+    )
+    parser.add_argument("pack", help="导演包 .zip 的路径")
+    parser.add_argument("--json", action="store_true", help="以 JSON 输出结果")
+    args = parser.parse_args(argv)
+
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except (AttributeError, ValueError):
+        pass
+
+    report = validate_pack(args.pack)
+
+    # 素材实体存在性：单独跑一次，因为要开着 archive。
+    try:
+        with zipfile.ZipFile(args.pack) as archive:
+            check_files_exist(archive, report)
+    except (zipfile.BadZipFile, OSError):
+        pass
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "pack": args.pack,
+                    "errors": report.errors,
+                    "warnings": report.warnings,
+                    "infos": report.infos,
+                    "items": report.items,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        report.dump()
+        print()
+        if report.errors:
+            print(
+                f"✗ 有 {report.errors} 个错误、{report.warnings} 个警告："
+                "包不能直接拿去导入。"
+            )
+            return 1
+        if report.warnings:
+            print(
+                f"✓ 没有错误，有 {report.warnings} 个警告：可以导入，但建议先看警告。"
+            )
+            return 0
+        print("✓ 全部通过。")
+    return 1 if report.errors else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

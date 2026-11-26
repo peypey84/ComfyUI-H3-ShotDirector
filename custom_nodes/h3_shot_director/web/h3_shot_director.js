@@ -1,0 +1,4389 @@
+/* ShotDirector / H3镜导台 · 主界面
+ *
+ * 一个节点、一块全屏工作台：上方是镜头轨，中间是逐镜编辑区与素材区，
+ * 右侧是逐镜参数与全局参数，底部是运行按钮。
+ */
+
+import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
+
+import {
+  ACCELERATIONS,
+  ASPECTS,
+  AUDIO_MODE_GENERATE,
+  AUDIO_MODE_MUTE,
+  AUDIO_MODE_OPTIONS,
+  AUDIO_MODE_SOURCE,
+  CONTINUITY_MODES,
+  CONTEXT_FRAME_CHOICES,
+  CONTEXT_MODE_OPTIONS,
+  DEFAULT_CONTEXT_FRAMES,
+  DEFAULT_CONTEXT_REDRAW,
+  ENTRY_HEIGHT,
+  ENTRY_SIZE,
+  ENTRY_WIDGET_INSET,
+  ENTRY_WIDGET_MARGIN,
+  GRID_ORDERS,
+  INPUT_STYLES,
+  MAX_CONTEXT_REDRAW,
+  MIN_CONTEXT_REDRAW,
+  MODES,
+  MODEL_COMPONENT_FIELDS,
+  MOTIONS,
+  MOVEMENTS,
+  N_GRIDS,
+  PENDING_PROJECT_LABEL,
+  PROJECT_DIRNAME,
+  REFERENCE_QUALITIES,
+  REFERENCE_SLOT_LIMITS,
+  RESOLUTIONS,
+  SCHEDULERS,
+  SEGMENT_CONTEXT_MODE,
+  INDEPENDENT_CONTINUITY_MODE,
+  MULTI_REF_CONTINUITY_MODE,
+  FIRST_FRAME_CONTINUITY_MODE,
+  LAST_FRAME_CONTINUITY_MODE,
+  allowedModesForContinuity,
+  SHOTS,
+  SPEEDS,
+  STEPS,
+  LEGACY_TARGET_NODES,
+  TARGET_NODE,
+  UNLOAD_BETWEEN_SHOTS,
+  USAGE_BUCKET_LABELS,
+  aliasWithoutAt,
+  aliasKey,
+  alertDialog,
+  allowedModesForLora,
+  applyMentionActivation,
+  assetGroupForKind,
+  bindMaterialSlot,
+  button,
+  choiceDialog,
+  closeAllOverlays,
+  confirmDialog,
+  continuityCandidates,
+  continuityConflicts,
+  continuityEffect,
+  countEnabledReferences,
+  defaultShot,
+  defaultState,
+  durationInput,
+  effectiveContinuityMode,
+  effectiveContextSettings,
+  effectiveSteps,
+  effectiveStepsLabel,
+  el,
+  enableMaterialSlot,
+  ensureModalStyles,
+  field,
+  formatDurationSeconds,
+  h3sdGet,
+  h3sdPost,
+  hintIcon,
+  hintText,
+  injectStyles,
+  isGlobalShot,
+  loadProductMeta,
+  mergeState,
+  mediaKindFor,
+  mentionTokens,
+  normaliseContinuityMode,
+  normalizeDurationSeconds,
+  normalizeProjectName,
+  normalizePromptRows,
+  outputViewUrl,
+  ownItemsOfShot,
+  param,
+  parseRunPlan,
+  poolEntryById,
+  projectIsNamed,
+  projectMaterialSubdir,
+  promptBox,
+  promptRowBox,
+  RELEASE_VERSION,
+  releaseMaterialSlot,
+  select,
+  setWidget,
+  shotDurationSeconds,
+  shotMentions,
+  slotLabel,
+  stateSignature,
+  syncPromptText,
+  textArea,
+  textInput,
+  toggle,
+  turboLoraForShot,
+  turboStepCap,
+  uploadIntoPool,
+  viewUrl,
+  writeRunPlan,
+} from "./h3sd_common.js";
+
+import { openLibraryDialog } from "./h3sd_library.js";
+import { openPoolDialog } from "./h3sd_pool.js";
+import { usageBucketOf, usagePanel } from "./h3sd_usage.js";
+import { exportDirectorPack, openDirectorPackImport } from "./h3sd_pack.js";
+
+const STYLE_ID = "h3sd-shot-desk-style";
+
+/* ------------------------------------------------------------------------ */
+/* 参考工作流的参数说明                                                      */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * 参考工作流（comfyui_minimaxh3_director）里同名参数的说明原文。
+ *
+ * 问号提示**优先用参考工作流的原话**：那边的措辞是官方口径，用户对得上。
+ * 本工作台做了合并或补充的，再叠一段自己的说法（见 h3sd_common.js 的 hintText），
+ * 固定两行显示：「参考工作流：…」在前，「本工作台：…」在后。
+ *
+ * 只收录**本工作台确实有对应参数**的那些。本工作台独有的参数（五档衔接方式、
+ * 景别、镜头速度、人物动作幅度、宫格、创作方式、步数、调度器、加速策略、模型组件）
+ * 不硬套参考文案——口径不一样，照搬反而会说错。
+ */
+const REF_HINTS = {
+  aspectRatio: "宽高比（同官方 ResolutionSelector）；选「自定义」可直接设宽高",
+  audioMode: "声音：生成模型音频、沿用原声（r2v 需挂参考音频），或静音",
+  refImageSize: "本组参考图缩放。match：按成片画布面积缩小。中间三档：先缩到该最长边再走官流 max（不跟成片走）。max：官流短边 2048。默认 match，越小越快。",
+  shotDuration: "本镜时长（秒）；官方按 MiniMax 的 17k+5 帧网格对齐 @ fps。",
+  continuityMode: "引导：上一段 AV 作为官方 Guide 硬锁（默认，长链会慢劣化）。引导+重绘：上一段当运动初值，按幅度重画接缝（不是再叠一层官方 Guide）。同镜头、同画布、上下文 22 帧；换镜请关「引用上段」。",
+  continuityRedraw: "越大越重画、越保画质，接缝可能跳；越小越跟手。0 为接缝硬锁（完全沿用上一段尾巴）。默认 0.1，范围 0–0.95。",
+  continuityKeepTail: "开段间引导时，对齐网格会比界面秒数多约 12 帧（24fps≈0.5s）。默认保留，句尾不易被吞，成片会略长于时间轴；关闭则裁齐时间轴。",
+  segmentContinuity: "总开关：开启后按各段「引用上段」将上一段运动/音频钉入下一段（含 r2v/v2v/rv2v）。关闭：全部硬切。默认上下文 22 帧。请勿与独立 H3 Motion Context 同装。",
+  contextFrames: "默认上下文 22 帧。",
+  startSlot: "选择/上传首帧（可选；都不传=文生视频；可只传尾帧）",
+  endSlot: "选择/上传尾帧（可选；可只传尾帧）；可拖到其它图位",
+  commonPrompt: "公共提示词（拼在每一组提示词前面，例如画风、角色、镜头语言）",
+  shotPrompt: "描述要生成的内容（含画面、运镜、音频；MiniMax H3 无反向提示词）",
+};
+
+function modeLabel(code) {
+  return MODES.find(([value]) => value === code)?.[1] ?? "文生";
+}
+
+/** 声音模式的中文名（说明里要用，别把 generate / source / mute 甩给用户）。 */
+function audioModeLabel(code) {
+  return AUDIO_MODE_OPTIONS.find(([value]) => value === code)?.[1] ?? String(code ?? "");
+}
+
+function modeOptions() {
+  return MODES.map(([code, label]) => [code, `${label}（${code}）`]);
+}
+
+function kindLabel(kind) {
+  return kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "audio" ? "声音" : "素材";
+}
+
+/* 各生成路线的模式与步数统一放在 h3sd_common.js；
+   现在界面上的路线由用户手动选的 Turbo 权重推导（allowedModesForLora / turboStepCap）。 */
+
+/* ------------------------------------------------------------------------ */
+/* 样式                                                                      */
+/* ------------------------------------------------------------------------ */
+function injectDeskStyles() {
+  injectStyles(`
+    :root{--h3sd-ink:#0d1319;--h3sd-panel:#151e27;--h3sd-panel2:#1b2732;--h3sd-line:#2e4252;--h3sd-cyan:#65c8d8;--h3sd-audio:#ffb45e;--h3sd-copper:#d18a4a;--h3sd-bone:#edf2f4;--h3sd-muted:#91a2ad;--h3sd-ok:#6fca9a;--h3sd-danger:#e26d6d}
+    .h3sd-entry{box-sizing:border-box;height:286px;border:1px solid #314756;border-radius:12px;background:linear-gradient(145deg,#121b23,#182630);color:var(--h3sd-bone);font:12px/1.4 "Microsoft YaHei UI","Segoe UI",sans-serif;overflow:hidden;pointer-events:auto}
+    .h3sd-entry *,.h3sd-page *,.h3sd-modal *{box-sizing:border-box}
+    .h3sd-entry-head{height:42px;padding:9px 12px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #2b3c49;background:#101820}
+    .h3sd-brand{font-weight:700;letter-spacing:.04em}.h3sd-brand small{margin-left:8px;color:var(--h3sd-cyan);font-weight:500}
+    .h3sd-led{display:inline-flex;gap:6px;align-items:center;color:var(--h3sd-muted)}.h3sd-led:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--h3sd-ok);box-shadow:0 0 12px #6fca9a88}
+    .h3sd-shotrail{display:grid;grid-template-columns:repeat(5,1fr);gap:5px;padding:9px 12px 5px}.h3sd-shotrail span{height:4px;border-radius:4px;background:#304452}.h3sd-shotrail span.active{background:var(--h3sd-cyan)}
+    .h3sd-entry-body{padding:10px 12px}.h3sd-entry-summary{display:grid;grid-template-columns:1.35fr .65fr;gap:10px}.h3sd-entry-card{min-height:74px;padding:10px;border:1px solid #2d414f;border-radius:8px;background:#111a22}.h3sd-entry-card strong{display:block;margin-bottom:5px}.h3sd-entry-card p{margin:0;color:var(--h3sd-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.h3sd-count{font:700 24px/1 ui-monospace,Consolas;color:var(--h3sd-cyan)}
+    .h3sd-entry-foot{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px}.h3sd-open{border:0;border-radius:7px;padding:9px 15px;color:var(--h3sd-bone);background:#263c4b;border:1px solid #416174;font-weight:700;cursor:pointer;position:relative;z-index:3}.h3sd-open:hover{filter:brightness(1.12)}
+    .h3sd-entry-foot>span{color:var(--h3sd-muted);font:11px/1.4 ui-monospace,Consolas;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-project-box{display:flex;align-items:center;gap:6px;margin-left:10px;flex:0 1 auto;min-width:0}
+    .h3sd-project-input{flex:0 1 150px;min-width:90px;padding:5px 8px;border:1px solid #2e4252;border-radius:6px;background:#0e171d;color:var(--h3sd-bone);font:12px/1.3 "Microsoft YaHei UI","Segoe UI",sans-serif}
+    .h3sd-project-select{flex:0 1 190px;min-width:80px;max-width:190px;padding:5px 6px;border:1px solid #2e4252;border-radius:6px;background:#0e171d;color:var(--h3sd-bone);font:12px/1.3 "Microsoft YaHei UI","Segoe UI",sans-serif}
+    .h3sd-project-box .h3sd-mini{flex:none;white-space:nowrap}
+    .h3sd-page{position:fixed;inset:0;z-index:1000000;background:var(--h3sd-ink);color:var(--h3sd-bone);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif;display:grid;grid-template-rows:56px auto 1fr 56px}
+    .h3sd-topbar{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(44px,auto);align-items:center;padding:0 20px;border-bottom:1px solid var(--h3sd-line);background:#0f171e}
+    .h3sd-topbar-left{min-width:0;overflow:hidden;display:flex;gap:16px;align-items:center}.h3sd-kicker{flex:none;color:var(--h3sd-copper);font:700 11px/1 ui-monospace,Consolas;letter-spacing:.18em}.h3sd-title{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:17px;font-weight:700;white-space:nowrap}.h3sd-shot-id{min-width:0;color:var(--h3sd-muted);font-family:ui-monospace,Consolas;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-version{flex:none;padding:2px 7px;border:1px solid #3b5a6b;border-radius:999px;color:#9fe9f5;font:700 10px/1.4 ui-monospace,Consolas;letter-spacing:.06em}
+    .h3sd-topbar-center{justify-self:center;display:flex;gap:8px}.h3sd-topbar-center button{border:1px solid #3b5a6b;border-radius:7px;background:#182731;color:var(--h3sd-bone);padding:7px 13px;cursor:pointer}.h3sd-topbar-center button:hover{border-color:var(--h3sd-cyan);color:#9fe9f5}
+    .h3sd-topbar-center button.h3sd-danger{border-color:#6d3b3b;color:#eeb4b4}.h3sd-topbar-center button.h3sd-danger:hover{border-color:var(--h3sd-danger);color:#f6b9b9}
+    .h3sd-close{justify-self:end;width:36px;height:36px;border:1px solid var(--h3sd-line);border-radius:7px;background:#18232c;color:var(--h3sd-bone);cursor:pointer}
+    .h3sd-topbar-right{display:flex;align-items:center;gap:8px;justify-self:end}
+    .h3sd-track{border-bottom:1px solid var(--h3sd-line);background:#101820;padding:10px 16px;display:flex;gap:10px;align-items:stretch;overflow-x:auto}
+    .h3sd-track-head{display:flex;flex-direction:column;justify-content:center;gap:6px;flex:none;padding-right:12px;border-right:1px solid #26384a}
+    .h3sd-track-head strong{font-size:13px}.h3sd-track-head small{color:var(--h3sd-muted);font-size:11px}
+    .h3sd-track-title-row{display:flex;align-items:center;gap:8px}
+    .h3sd-track-head .h3sd-mini-row{display:flex;gap:5px}
+    .h3sd-shotcard{position:relative;flex:none;width:176px;padding:9px 10px;border:1px solid #2c4250;border-radius:9px;background:#131d25;cursor:pointer;display:grid;gap:4px}
+    .h3sd-shotcard:hover{border-color:#40606f}.h3sd-shotcard.active{border-color:var(--h3sd-cyan);background:#16262f;box-shadow:0 0 0 1px #65c8d844}
+    /* 镜头轨卡片：来源徽标 + 自定分镜浅黄边框 + 冲突红框。
+       边框优先级（同一张卡片上，靠「后写的覆盖先写的」生效）：
+       冲突红 > 选中态青 > 自定浅黄 > 默认深色。 */
+    .h3sd-shotcard.own{border-color:#c8a44a}
+    .h3sd-shotcard.active{border-color:var(--h3sd-cyan)}
+    .h3sd-shotcard.conflict{border-color:var(--h3sd-danger)}
+    .h3sd-shotcard-top{padding-right:52px}
+    .h3sd-shotcard-badge{position:absolute;top:6px;right:8px;padding:1px 6px;border:1px solid #2f4552;border-radius:999px;background:#1b2831;color:#9fb2bd;font:700 9px/1.5 "Microsoft YaHei UI","Segoe UI",sans-serif;pointer-events:none}
+    .h3sd-shotcard.own .h3sd-shotcard-badge{border-color:#6d5a2f;background:#2c2617;color:#e9c47f}
+    .h3sd-shotcard-top{display:flex;align-items:center;gap:7px}.h3sd-shotcard-index{font:700 11px ui-monospace,Consolas;color:var(--h3sd-cyan)}
+    .h3sd-shotcard strong{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-shotcard small{color:var(--h3sd-muted);font-size:10px}
+    .h3sd-shotcard-actions{display:flex;gap:4px;margin-top:4px}
+    .h3sd-mini{border:1px solid #33495a;border-radius:5px;background:#182631;color:#b7c6ce;padding:2px 7px;font-size:11px;cursor:pointer;line-height:1.4}
+    .h3sd-mini:hover{border-color:var(--h3sd-cyan);color:#9fe9f5}.h3sd-mini.danger:hover{border-color:var(--h3sd-danger);color:#f3a3a3}.h3sd-mini[disabled]{opacity:.35;cursor:not-allowed}
+    .h3sd-plan-check{display:inline-flex;align-items:center;gap:4px;color:var(--h3sd-muted);font-size:10px;cursor:pointer}.h3sd-plan-check input{accent-color:var(--h3sd-cyan)}
+    .h3sd-stage{min-height:0;display:grid;grid-template-columns:minmax(330px,400px) minmax(380px,1fr) minmax(280px,340px);gap:1px;background:var(--h3sd-line)}
+    .h3sd-assets,.h3sd-editor,.h3sd-inspector{min-width:0;min-height:0;background:var(--h3sd-panel);overflow:auto}
+    .h3sd-section-head{position:sticky;top:0;z-index:3;padding:14px 16px 10px;background:#151e27ed;backdrop-filter:blur(8px);border-bottom:1px solid #283b48}
+    .h3sd-section-head strong{display:block}.h3sd-section-head small{color:var(--h3sd-muted)}
+    .h3sd-section-title-row{display:flex;align-items:center;gap:8px}
+    .h3sd-tabs{display:flex;gap:5px;margin-top:10px;flex-wrap:wrap;align-items:center}.h3sd-tab{border:1px solid #334a5b;border-radius:6px;background:#18242d;color:var(--h3sd-muted);padding:6px 9px;cursor:pointer}.h3sd-tab.active{color:var(--h3sd-bone);border-color:var(--h3sd-cyan);background:#203744}
+    .h3sd-library-row{display:flex;gap:5px;margin-top:8px}
+    .h3sd-library-count{border:1px solid #3b5a6b;border-radius:6px;background:#152733;color:#7ce9f8;padding:6px 10px;cursor:pointer;font-size:11px}
+    .h3sd-library-count:hover{border-color:var(--h3sd-cyan)}
+    .h3sd-asset-list{padding:10px;display:grid;gap:8px}
+    .h3sd-asset-card{position:relative;display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:10px;min-height:104px;padding:8px;border:1px solid #2b414f;border-radius:8px;background:#111a21;box-shadow:inset 4px 0 0 #293e4a}
+    .h3sd-asset-card.enabled{box-shadow:inset 4px 0 0 var(--h3sd-cyan)}.h3sd-asset-card.audio.enabled{box-shadow:inset 4px 0 0 var(--h3sd-audio)}
+    .h3sd-thumb{width:92px;height:88px;display:grid;place-items:center;border-radius:6px;background:#202c35;color:#6f818d;overflow:hidden;font:700 12px ui-monospace,Consolas}
+    .h3sd-thumb img,.h3sd-thumb video{width:100%;height:100%;object-fit:cover;display:block}
+    .h3sd-asset-copy{min-width:0}.h3sd-asset-copy strong,.h3sd-asset-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.h3sd-asset-copy small{color:var(--h3sd-muted);margin-top:2px}
+    .h3sd-notice{display:flex;gap:8px;align-items:flex-start;margin:0 10px 8px;padding:8px 9px;border:1px solid #6b5326;border-radius:8px;background:#2c2415;color:#e9c583;font-size:11px;line-height:1.55}
+    .h3sd-notice.info{border-color:#2f5568;background:#13242e;color:#8fd4e6}
+    /* 冲突提示：**只把边框改成红色**，字体颜色与背景颜色保持现状不变。 */
+    .h3sd-notice.h3sd-conflict-notice{display:grid;gap:6px;border-color:var(--h3sd-danger)}
+    .h3sd-conflict-row{display:grid;gap:3px}
+    .h3sd-conflict-guide{color:#9fb2bd}
+    /* 出错的设置框：只改控件边框，标签与背景不动。 */
+    .h3sd-field-error .h3sd-select{border-color:var(--h3sd-danger)}
+    .h3sd-editor-notice{margin:6px 0 8px}
+    .h3sd-notice b{color:#ffe0a4;font-weight:700}.h3sd-notice.info b{color:#a9e7f7}
+    .h3sd-notice button{flex:none;margin-top:1px;border:1px solid #7a5f2c;border-radius:6px;background:#3a2f19;color:#ffd894;padding:3px 8px;font-size:11px;cursor:pointer}
+    .h3sd-notice.info button{border-color:#37647a;background:#173442;color:#9fe9f5}
+    .h3sd-asset-copy select{margin-top:6px}
+    .h3sd-upload{margin-top:6px;border:0;padding:0;background:none;color:var(--h3sd-cyan);cursor:pointer;font-size:11px}
+    .h3sd-upload-remove{margin-left:10px;color:var(--h3sd-danger)}
+    .h3sd-prompt.h3sd-prompt-global{min-height:34px}
+    .h3sd-preview{margin:0 12px 12px;padding:10px;max-height:340px;overflow:auto;border:1px solid #2d424f;border-radius:8px;background:#0e171d;color:#c6d4db;font:12px/1.6 ui-monospace,Consolas;white-space:pre-wrap;word-break:break-word}
+    .h3sd-inline-check{display:flex;align-items:center;gap:5px;margin-top:6px;color:var(--h3sd-muted);font-size:11px}.h3sd-inline-check input{accent-color:var(--h3sd-cyan)}
+    .h3sd-toggle{align-self:start;width:38px;height:20px;border:1px solid #435866;border-radius:12px;background:#29343c;cursor:pointer;position:relative}
+    .h3sd-toggle:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#788995;transition:.15s}
+    .h3sd-toggle.on{background:#285f67;border-color:#4eb9c9}.h3sd-toggle.on:after{left:19px;background:#dffbff}
+    .h3sd-editor{padding:16px 20px}.h3sd-modebar{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
+    .h3sd-mode{border:1px solid #334957;border-radius:6px;background:#16222b;color:var(--h3sd-muted);padding:7px 12px;cursor:pointer}
+    .h3sd-mode.active{color:#0d151a;background:var(--h3sd-cyan);border-color:var(--h3sd-cyan);font-weight:700}
+    .h3sd-take{display:flex;justify-content:space-between;align-items:end;gap:12px;margin-bottom:9px}.h3sd-take strong{font-size:16px}.h3sd-take input{width:220px}
+    .h3sd-take span{color:var(--h3sd-muted);font-family:ui-monospace,Consolas;font-size:11px}
+    /* 提示词框 = 透明 textarea（真正输入、真正画光标）+ 镜像高亮层（画可见文字）。
+       两层必须逐像素同盒子：宽度差 1px 就会让断行点错位，光标就会跑到文字外面。
+       背景画在 wrap 上，因为 textarea 会占掉一条滚动槽，镜像层要比 textarea 窄那条宽度。 */
+    .h3sd-prompt-wrap{position:relative;isolation:isolate;border-radius:9px;background:#0f171d}
+    .h3sd-prompt{position:relative;z-index:2;display:block;width:100%;min-height:34px;resize:vertical;border:1px solid #314754;border-radius:6px;background:transparent;color:transparent;caret-color:#fff;padding:6px 10px;font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif;outline:none;scrollbar-gutter:stable}
+    .h3sd-prompt::placeholder{color:#788995}.h3sd-prompt:focus{border-color:#79e9ff;box-shadow:0 0 0 2px #65c8d833}
+    /* 运镜焦点的框只有一行高：占位文案一换行就把内容顶出一截，浏览器画一条竖滚动条，
+       很难看。这里把滚动条藏掉（内容仍可用滚轮/方向键滚动），滚动槽也不再预留。 */
+    .h3sd-prompt-nobar .h3sd-prompt{scrollbar-width:none;scrollbar-gutter:auto}
+    .h3sd-prompt-nobar .h3sd-prompt::-webkit-scrollbar{width:0;height:0;display:none}
+    .h3sd-highlight{position:absolute;z-index:1;inset:0;overflow:hidden;white-space:pre-wrap;overflow-wrap:break-word;border:1px solid transparent;border-radius:6px;color:var(--h3sd-bone);padding:6px 10px;font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif;pointer-events:none}
+    /* 素材片不能用粗体：粗体字宽和 textarea 里的原文对不上，含 @别名 的行会整行横移。
+       改用下划线做强调，字宽与原文保持一致。 */
+    .h3sd-highlight .valid{color:#64e9ff;background:#123f4d;border-radius:4px;text-decoration:underline;text-underline-offset:2px;text-decoration-color:#3f8497}.h3sd-highlight .valid.audio{color:var(--h3sd-audio);background:#4b321f;text-decoration-color:#8a6437}.h3sd-highlight .invalid{color:#ff8585;background:#4a2026;border-radius:4px;text-decoration:underline wavy #ff6868}
+    /* @素材菜单：挂到 body 上用 fixed 定位，所以自带字体与盒模型。 */
+    .h3sd-mentions{position:fixed;z-index:1000030;display:grid;max-height:230px;overflow:auto;border:1px solid #426173;border-radius:8px;background:#111c24;box-shadow:0 14px 40px #000a;color:var(--h3sd-bone);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif}
+    .h3sd-mentions[hidden]{display:none}
+    .h3sd-mentions,.h3sd-mentions *{box-sizing:border-box}
+    .h3sd-mention{display:grid;grid-template-columns:42px minmax(0,1fr) auto;align-items:center;gap:9px;width:100%;padding:8px 10px;border:0;border-bottom:1px solid #22333f;background:transparent;color:var(--h3sd-bone);text-align:left;cursor:pointer;font:inherit}
+    .h3sd-mention:hover{background:#1a2b35}.h3sd-mention small{color:var(--h3sd-muted)}
+    .h3sd-mention-media{width:42px;height:32px;border-radius:4px;overflow:hidden;background:#1d2a33;display:grid;place-items:center;font:700 10px ui-monospace,Consolas;color:#7f929e}
+    .h3sd-mention-media img,.h3sd-mention-media video{width:100%;height:100%;object-fit:cover}
+    .h3sd-controls{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:12px;align-items:start}
+    .h3sd-controls-2{grid-template-columns:1fr 1fr}
+    .h3sd-field label{display:flex;align-items:center;gap:4px;margin-bottom:4px;color:var(--h3sd-muted);font-size:11px;line-height:1.4}
+    .h3sd-select,.h3sd-input,.h3sd-smalltext{width:100%;border:1px solid #314754;border-radius:6px;background:#121c24;color:var(--h3sd-bone);padding:8px;line-height:1.4;outline:none}
+    .h3sd-select,.h3sd-input{height:34px}
+    .h3sd-smalltext{min-height:64px;resize:vertical}
+    .h3sd-drawer{margin-top:12px;border:1px solid #2d424f;border-radius:8px;background:#111a21}.h3sd-drawer summary{padding:10px 12px;cursor:pointer;color:var(--h3sd-cyan)}
+    .h3sd-drawer-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:0 12px 12px;align-items:start}
+    .h3sd-inspector{padding-bottom:18px}.h3sd-inspector-body{display:grid;gap:12px;align-content:start;padding:12px}
+    .h3sd-param{margin-bottom:11px}.h3sd-param label{display:flex;align-items:center;gap:4px;color:var(--h3sd-muted);font-size:11px;line-height:1.4;margin-bottom:4px}
+    .h3sd-override{display:flex;align-items:center;gap:8px}.h3sd-override input[type=checkbox]{accent-color:var(--h3sd-cyan)}
+    .h3sd-meter{padding:11px;border:1px solid #324957;border-radius:8px;background:#111a21}.h3sd-meter strong{display:block;color:var(--h3sd-cyan);font:700 19px ui-monospace,Consolas}.h3sd-meter p{margin:4px 0 0;color:var(--h3sd-muted)}
+    .h3sd-results{margin:0;padding:12px 0 0;border-top:1px solid #2d414f}.h3sd-results-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.h3sd-results-head strong{font-size:13px}.h3sd-results-head small{color:var(--h3sd-muted)}
+    .h3sd-result-empty{padding:16px 10px;border:1px dashed #3a5060;border-radius:8px;color:var(--h3sd-muted);text-align:center;background:#101820}
+    .h3sd-result-card{padding:8px;border:1px solid #365161;border-radius:9px;background:#0e171d}.h3sd-result-card video{display:block;width:100%;max-height:200px;border-radius:6px;background:#05090c}
+    .h3sd-result-meta{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-top:8px}.h3sd-result-name{min-width:0;color:#b9c8cf;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-result-download{flex:none;padding:5px 8px;border:1px solid #437386;border-radius:6px;color:#7ce9f8;text-decoration:none;background:#18303a}
+    .h3sd-footer{display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,600px) auto auto;align-items:center;gap:18px;padding:0 20px;border-top:1px solid var(--h3sd-line);background:#0f171e}
+    .h3sd-footer-info{display:flex;gap:18px;color:var(--h3sd-muted)}.h3sd-footer-info b{color:var(--h3sd-bone)}
+    .h3sd-progress{min-width:260px;display:grid;grid-template-columns:minmax(160px,auto) minmax(130px,280px);align-items:center;gap:12px}
+    .h3sd-progress-stack{display:grid;gap:5px;min-width:0}
+    /* 底栏两条进度条共用同一套**固定列宽**：标签(128)｜进度条(自适应)｜百分比(42)。
+       之前标签列是 minmax(88px,auto)，跟着内容走：上面一行文案短、下面一行长，
+       两行的进度条起点和长度就错开了（用户反馈：上下两个进度条长度不一）。 */
+    .h3sd-progress-stack .h3sd-progress{min-width:0;grid-template-columns:128px minmax(70px,1fr) 42px;gap:8px}
+    .h3sd-progress-stack .h3sd-progress-copy{font-size:11px}
+    .h3sd-progress-pct{color:var(--h3sd-muted);font:700 11px ui-monospace,Consolas;text-align:right;white-space:nowrap}
+    .h3sd-progress-stack .h3sd-progress-track{height:5px}
+    .h3sd-progress-copy{min-width:0;display:flex;align-items:baseline;justify-content:space-between;gap:10px}.h3sd-progress-copy b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.h3sd-progress-copy small{color:var(--h3sd-muted);font:700 11px ui-monospace,Consolas}
+    .h3sd-progress-track{display:block;height:6px;border-radius:6px;background:#243945;overflow:hidden}.h3sd-progress-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#397d8b,var(--h3sd-cyan));box-shadow:0 0 14px #65c8d866;transition:width .2s ease}
+    .h3sd-progress.failed .h3sd-progress-track i{background:var(--h3sd-danger);box-shadow:none}
+    .h3sd-progress.compact{grid-column:1/-1;min-width:0;grid-template-columns:minmax(0,1fr) 130px;gap:8px}.h3sd-progress.compact .h3sd-progress-copy{font-size:11px}.h3sd-progress.compact .h3sd-progress-track{height:4px}
+    .h3sd-model-panel{margin:0;padding:10px;border:1px solid #2d424f;border-radius:8px;background:#111a21}
+    .h3sd-model-panel>strong{display:block;margin-bottom:8px;color:var(--h3sd-cyan);font-size:12px}
+    .h3sd-model-list{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:4px}
+    .h3sd-model-list li{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center;font:11px/1.5 ui-monospace,Consolas;color:var(--h3sd-muted)}
+    .h3sd-model-list li b{color:#b9c8cf;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .h3sd-model-list li span{white-space:nowrap}
+    .h3sd-model-list li.missing b{color:#f0a0a0}.h3sd-model-list li.missing span{color:#f0a0a0}
+    .h3sd-model-list li.ok span{color:var(--h3sd-ok)}
+    .h3sd-run{min-width:142px;padding:11px 18px;border:1px solid #c8862f;border-radius:8px;background:linear-gradient(180deg,#ffc46b,#e9a13c);color:#241703;font-weight:700;cursor:pointer}
+    .h3sd-run:hover{filter:brightness(1.08)}
+    /* 停止生成：红色实心按钮（取主题的 danger 色系），与黄色「开始生成」成对出现。 */
+    .h3sd-run.stop{border-color:#b04a4a;background:linear-gradient(180deg,#ef8a8a,#d15656);color:#2a0f0f}
+    .h3sd-run[disabled]{opacity:.5;cursor:not-allowed}
+    .h3sd-timers{display:grid;gap:5px;min-width:104px;font:11px/1.4 ui-monospace,Consolas;color:var(--h3sd-muted)}
+    .h3sd-timers>span{display:flex;justify-content:space-between;gap:10px;white-space:nowrap}
+    .h3sd-timers b{color:var(--h3sd-bone);font-weight:600}
+    .h3sd-timers i{font-style:normal}
+    .h3sd-project-dirty{padding:2px 7px;border:1px solid #6d5a2f;border-radius:999px;background:#2c2617;color:#e9c47f;font:11px/1.4 "Microsoft YaHei UI","Segoe UI",sans-serif;white-space:nowrap}
+    .h3sd-project-dirty[hidden]{display:none}
+    .h3sd-empty-line{margin:2px 0 0;color:var(--h3sd-muted);font-size:11px;line-height:1.6}
+    /* 主体参考素材：固定两行（参考人物 / 参考背景），点输入框展开素材清单 */
+    .h3sd-usage-panel{margin:10px 0;padding:10px 12px;border:1px solid #2b414f;border-radius:10px;background:#0e171d;display:grid;gap:8px}
+    .h3sd-usage-head{display:flex;align-items:center;gap:6px}
+    .h3sd-usage-head strong{font-size:12px;color:var(--h3sd-cyan)}
+    .h3sd-usage-buckets{display:grid;gap:9px}
+    .h3sd-usage-bucket{display:grid;grid-template-columns:76px minmax(0,1fr);gap:10px;align-items:start}
+    .h3sd-usage-bucket-label{display:flex;align-items:center;gap:4px;padding-top:7px;color:var(--h3sd-muted);font-size:11px;line-height:1.4}
+    .h3sd-usage-bucket-body{display:grid;gap:6px;min-width:0}
+    .h3sd-usage-empty{color:var(--h3sd-muted);font-size:11px;line-height:1.6}
+    /* 素材引用输入框：点一下展开下拉清单，可多选 */
+    .h3sd-picker{position:relative}
+    .h3sd-picker-field{display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-height:34px;padding:4px 8px;border:1px solid #314754;border-radius:6px;background:#121c24;color:var(--h3sd-bone);font-size:12px;line-height:1.4;cursor:pointer}
+    .h3sd-picker-field:hover{border-color:#79e9ff}
+    .h3sd-picker-field.empty{color:var(--h3sd-muted)}
+    .h3sd-picker-chip{display:inline-flex;align-items:center;gap:4px;max-width:190px;padding:1px 4px 1px 7px;border:1px solid #3f6b7a;border-radius:5px;background:#14313a;color:#9fe9f5;font-size:11px}
+    .h3sd-picker-chip>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .h3sd-picker-chip .h3sd-mini{padding:0 5px;line-height:1.5}
+    /* 主体参考的素材清单：同样挂到 body 上用 fixed 定位，免得被编辑区裁掉或被后面的面板压住。 */
+    .h3sd-picker-menu{position:fixed;z-index:1000030;display:grid;gap:6px;max-height:260px;overflow:auto;padding:8px;border:1px solid #426173;border-radius:8px;background:#111c24;box-shadow:0 14px 40px #000a;color:var(--h3sd-bone);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif}
+    .h3sd-picker-menu[hidden]{display:none}
+    .h3sd-picker-menu,.h3sd-picker-menu *{box-sizing:border-box}
+    .h3sd-picker-item{display:grid;grid-template-columns:42px minmax(0,1fr) auto;gap:9px;align-items:center;width:100%;padding:6px 8px;border:1px solid #2f4757;border-radius:6px;background:#101c24;color:var(--h3sd-bone);text-align:left;cursor:pointer;font:inherit}
+    .h3sd-picker-item.on{border-color:var(--h3sd-cyan);background:#14313a}
+    .h3sd-picker-item[hidden]{display:none}
+    .h3sd-picker-thumb{width:42px;height:32px;border-radius:4px;overflow:hidden;background:#1d2a33;display:grid;place-items:center;color:#7f929e;font:700 10px ui-monospace,Consolas}
+    .h3sd-picker-thumb img,.h3sd-picker-thumb video{width:100%;height:100%;object-fit:cover}
+    .h3sd-picker-copy{min-width:0}
+    .h3sd-picker-copy strong,.h3sd-picker-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-picker-copy strong{font-size:11px}
+    .h3sd-picker-copy small{font-size:9px;color:var(--h3sd-muted)}
+    .h3sd-picker-mark{font-size:10px;color:var(--h3sd-muted)}
+    .h3sd-picker-item.on .h3sd-picker-mark{color:var(--h3sd-cyan)}
+    .h3sd-usage-tweaks{display:grid;gap:6px}
+    .h3sd-usage-tweak{display:grid;gap:3px}
+    .h3sd-usage-tweak-label{display:flex;align-items:center;gap:4px;color:var(--h3sd-muted);font-size:11px;line-height:1.4}
+    .h3sd-usage-tweak-label b{color:#9fe9f5;font-weight:600}
+    .h3sd-asset-usage{color:var(--h3sd-cyan)!important}
+    .h3sd-asset-subhead{margin:10px 0 4px;color:var(--h3sd-muted);font-size:11px;line-height:1.6}
+    /* 分段提示词：每行 = 起始秒 / 结束秒 / 提示词 / 操作 */
+    .h3sd-prompt-rows{display:grid;gap:8px}
+    .h3sd-prompt-row{display:grid;grid-template-columns:84px 84px minmax(0,1fr) auto;gap:8px;align-items:start}
+    .h3sd-prompt-cell{display:flex;align-items:center;gap:4px}
+    .h3sd-num{padding:6px 8px;text-align:right}
+    .h3sd-prompt-row-actions{display:flex;gap:4px;align-items:center}
+    .h3sd-prompt-row .h3sd-prompt{min-height:34px}
+    /* 左栏素材区：素材列表（缩略图 + @别名 + 文件名 + 开关） */
+    .h3sd-material-row{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:9px;align-items:center;padding:7px 8px;border:1px solid #2b414f;border-radius:8px;background:#111a21}
+    .h3sd-material-row.on{border-color:#3f6b7a;box-shadow:inset 3px 0 0 var(--h3sd-cyan)}
+    .h3sd-material-thumb{width:64px;height:52px;border-radius:6px;background:#202c35;color:#6f818d;overflow:hidden;display:grid;place-items:center;font:700 11px ui-monospace,Consolas}
+    .h3sd-material-thumb.pick{cursor:pointer;border:1px solid #2b414f}
+    .h3sd-material-thumb.pick:hover{border-color:var(--h3sd-cyan);background:#243440}
+    .h3sd-material-thumb img,.h3sd-material-thumb video{width:100%;height:100%;object-fit:cover;display:block}
+    .h3sd-material-copy{min-width:0}
+    .h3sd-material-copy strong,.h3sd-material-copy small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .h3sd-material-copy small{color:var(--h3sd-muted);font-size:10px;margin-top:2px}
+    .h3sd-material-slot{color:var(--h3sd-cyan);font-size:10px}
+    .h3sd-material-off{opacity:.55}
+    .h3sd-material-cell{display:flex;align-items:center;gap:6px}
+    /* 模型面板的红色横幅与标红下拉 */
+    .h3sd-model-banner{margin:0 0 10px;padding:8px 9px;border:1px solid #6d3b3b;border-radius:8px;background:#2c1717;color:#f0a0a0;font-size:11px;line-height:1.6}
+    .h3sd-select.h3sd-model-missing{border-color:#8a4a4a;color:#f0a0a0}
+    .h3sd-model-flash{outline:2px solid var(--h3sd-cyan);outline-offset:2px}
+    /* 帮助抽屉：段落级长说明都搬到这里 */
+    .h3sd-help{position:fixed;right:18px;top:70px;z-index:1000005;width:min(430px,calc(100vw - 36px));max-height:72vh;overflow:auto;border:1px solid #354e5d;border-radius:12px;background:#111a22;color:#c6d4db;box-shadow:0 24px 70px #000c;padding:14px 16px}
+    .h3sd-help h3{margin:0 0 10px;font-size:14px;color:var(--h3sd-cyan)}
+    .h3sd-help section{margin-bottom:12px}
+    .h3sd-help section strong{display:block;font-size:12px;color:#edf2f4;margin-bottom:4px}
+    .h3sd-help p{margin:0;font-size:11px;line-height:1.7;color:#9fb0ba}
+    /* 右栏所有框体：宽度一致、间距一致（外边距交给 grid 的 gap）。 */
+    .h3sd-inspector-body>*{margin:0}
+    /* 「跟随全局」勾选框：放在标题行里（标题 + 问号 + 勾选框），
+       控件因此能占满整行 —— 两个参数框的左右边缘因此严格对齐。 */
+    .h3sd-follow{flex:0 0 auto;width:12px;height:12px;margin:0;accent-color:var(--h3sd-cyan);cursor:pointer}
+    /* 整行占位：两个参数框的最后一项（参考素材策略）占满整行。 */
+    .h3sd-span-all{grid-column:1/-1}
+    /* 高级多参续镜（段间引导）的设置块：跟着衔接方式一起出现在两个参数框里。
+       左右不留内边距：里面两列的左右边缘必须与上面九项严格对齐。 */
+    .h3sd-context-block{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:9px 0;border:1px solid #2d424f;border-radius:8px;background:#0e171d}
+    .h3sd-context-block>strong{grid-column:1/-1;color:var(--h3sd-cyan);font-size:11px}
+    @media(max-width:1050px){.h3sd-context-block{grid-template-columns:1fr}}
+    @media(max-width:1200px){.h3sd-title,.h3sd-shot-id{display:none}}
+    @media(max-width:1050px){.h3sd-stage{grid-template-columns:320px 1fr}.h3sd-inspector{grid-column:1/-1;max-height:240px}.h3sd-controls{grid-template-columns:1fr 1fr}.h3sd-prompt-row{grid-template-columns:78px 78px minmax(0,1fr) auto}.h3sd-footer{grid-template-columns:minmax(0,1fr) minmax(300px,1fr) auto auto}.h3sd-footer-info span:last-child{display:none}}
+    @media(max-width:760px){.h3sd-page{grid-template-rows:56px auto 1fr 56px}.h3sd-topbar{grid-template-columns:1fr auto}.h3sd-topbar-center{display:none}.h3sd-footer{grid-template-columns:minmax(0,1fr) auto;padding:0 10px}.h3sd-footer-info{display:none}.h3sd-progress{min-width:0;grid-template-columns:1fr}.h3sd-progress-stack .h3sd-progress{grid-template-columns:minmax(0,1fr) 42px}.h3sd-progress-track{display:none}.h3sd-timers{display:none}.h3sd-prompt-row{grid-template-columns:1fr 1fr}.h3sd-prompt-row .h3sd-prompt-wrap{grid-column:1/-1}.h3sd-prompt-row-actions{grid-column:1/-1}.h3sd-help{right:10px;left:10px;width:auto}}
+  `);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 运行状态                                                                  */
+/* ------------------------------------------------------------------------ */
+/* ------------------------------------------------------------------------ */
+/* 进度阶段                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * 一镜的链路阶段与权重。
+ *
+ * 排队 0% → 加载权重 10% → 条件构建 15% → 采样 60% → 解码 10% → 落盘/裁切 5%。
+ * 采样阶段用 progress_state 的 value/max 换算，其余阶段「进入即到达该权重」，
+ * **全部阶段走完才到 100%**。
+ */
+const SHOT_STAGES = {
+  queue: { label: "正在排队", percent: 0 },
+  load: { label: "正在加载权重", percent: 10 },
+  condition: { label: "正在构建条件", percent: 15 },
+  sample: { label: "正在生成画面", percent: 15, span: 60 },
+  decode: { label: "正在解码音画", percent: 85 },
+  write: { label: "正在落盘", percent: 95 },
+  done: { label: "生成完成", percent: 100 },
+};
+
+/**
+ * 从 progress_state 的节点表里判断当前处在哪个阶段。
+ *
+ * 建图时节点按 ``shot<N>_角色`` 命名（见 control_desk_graph.py）：
+ * runtime / director / generator / duration_trim / quality_master_exporter。
+ *
+ * @param {object} nodes progress_state 里的节点表
+ * @returns {string} 阶段键；判断不出来时返回空串
+ */
+function stageFromNodes(nodes) {
+  let write = false;
+  let decode = false;
+  let sample = false;
+  let condition = false;
+  let load = false;
+  for (const item of Object.values(nodes ?? {})) {
+    const id = String(item?.node_id ?? "").toLowerCase();
+    const max = Number(item?.max || 0);
+    if (id.includes("quality_master") || id.includes("exporter")) {
+      write = true;
+      continue;
+    }
+    if (id.includes("duration_trim") || id.includes("trim") || id.includes("decode")) {
+      decode = true;
+      continue;
+    }
+    if (id.includes("director")) {
+      condition = true;
+      continue;
+    }
+    if (id.includes("runtime") || id.includes("loader")) {
+      load = true;
+      continue;
+    }
+    if (max > 1) sample = true;
+  }
+  if (write) return "write";
+  if (decode) return "decode";
+  if (sample) return "sample";
+  if (condition) return "condition";
+  if (load) return "load";
+  return "";
+}
+
+/**
+ * 总进度：按**分镜完成数**算（已完成镜数 / 本次生成镜数）。
+ *
+ * @param {object} runtime 运行态
+ * @returns {number} 0–100
+ */
+function completedPercent(runtime) {
+  const steps = runtime?.plan?.steps ?? [];
+  if (!steps.length) return Number(runtime?.percent || 0);
+  const completed = runtime?.completedShots ?? {};
+  // 只数**本次计划里**的镜号：completedShots 会累积上一轮的键，
+  // 直接数它的长度会算出比 100% 还大的百分比。
+  const planned = steps.map((item) => Number(item?.index)).filter(Boolean);
+  const done = planned.filter((index) => completed[index]).length;
+  return Math.min(100, (done / planned.length) * 100);
+}
+
+/**
+ * 记下一镜已经出片。
+ *
+ * 总进度按「已完成镜数 / 本次生成镜数」算，所以出片事件是唯一的计数依据。
+ *
+ * @param {object} node 节点（运行态挂在上面）
+ * @param {number} shotIndex 镜号
+ */
+function markShotCompleted(node, shotIndex) {
+  const runtime = node?.__h3sdShotDeskRuntime;
+  if (!runtime || !shotIndex) return;
+  runtime.completedShots = runtime.completedShots ?? {};
+  if (runtime.completedShots[shotIndex]) return;
+  runtime.completedShots[shotIndex] = true;
+  updateRuntime(runtime, { percent: completedPercent(runtime) });
+}
+
+function makeRuntime() {
+  return {
+    phase: "idle",
+    percent: 0,
+    shotPercent: 0,
+    /** 当前这一镜处在哪个链路阶段（见 SHOT_STAGES）。 */
+    stage: "queue",
+    /** 当前这一镜的阶段百分比。 */
+    stagePercent: 0,
+    /** 已经出片的镜号：总进度按这个数算。 */
+    completedShots: {},
+    shotIndex: 0,
+    plan: null,
+    label: "待命",
+    promptId: "",
+    startedAt: "",
+    /** 本轮提交成功的时刻（毫秒）：「全部镜」计时的起点。 */
+    startedAtMs: 0,
+    /** 当前这一镜开始跑的时刻（毫秒）：「本镜」计时的起点。 */
+    shotStartedAtMs: 0,
+    listeners: new Set(),
+  };
+}
+
+function updateRuntime(runtime, changes) {
+  Object.assign(runtime, changes);
+  runtime.listeners.forEach((listener) => listener(runtime));
+}
+
+function runtimeIsActive(runtime) {
+  // stopping 也是活跃态：正在中断时按钮仍然可点，但不要再发第二次 interrupt。
+  return ["submitting", "queued", "running", "stopping"].includes(runtime.phase);
+}
+
+function subscribeRuntime(runtime, listener) {
+  runtime.listeners.add(listener);
+  return () => runtime.listeners.delete(listener);
+}
+
+function promptIdOf(detail) {
+  return String(detail?.prompt_id || detail?.promptId || "");
+}
+
+/* ------------------------------------------------------------------------ */
+/* 原生队列提交探针                                                          */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * 记录最近一次提交给原生队列的 prompt_id。
+ *
+ * 工作台的进度必须严格绑定到「我们自己提交的那一轮」：否则别的 prompt、
+ * 或者上一轮跑完后迟到的收尾事件（executing{node:null}）都会把状态带偏，
+ * 界面就会在「再次生成」之后跳出假的「保存中」。
+ *
+ * ComfyUI 0.44 的 /scripts/api.js 只是 window.comfyAPI.api.api 的转发壳，
+ * 和主程序用的是同一个 api 实例，所以在这里包一层 queuePrompt
+ * 就能拿到服务端返回的 prompt_id。
+ */
+let lastQueuedPromptId = "";
+
+function installPromptIdProbe() {
+  if (!api || typeof api.queuePrompt !== "function") return;
+  if (api.__h3sdPromptIdProbe) return;
+  const original = api.queuePrompt;
+  api.queuePrompt = function (...args) {
+    return Promise.resolve(original.apply(this, args)).then((result) => {
+      if (result?.prompt_id) lastQueuedPromptId = String(result.prompt_id);
+      return result;
+    });
+  };
+  api.__h3sdPromptIdProbe = true;
+}
+
+/**
+ * 把毫秒数格式化成 ``mm:ss``（超过一小时是 ``h:mm:ss``）。
+ *
+ * @param {number} ms 毫秒
+ * @returns {string} 计时文本
+ */
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(Number(ms || 0) / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  const mm = hours > 0 ? String(minutes).padStart(2, "0") : String(minutes);
+  const ss = String(seconds).padStart(2, "0");
+  return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+/**
+ * 底栏两条计时的显示节点。
+ *
+ * 放在模块作用域：``renderTimers`` 是模块级函数，工作台打开时才把节点挂上来。
+ */
+let timerShotValue = null;
+let timerAllValue = null;
+
+/**
+ * 渲染底栏的两条「已运行时间」。
+ *
+ * 「全部」＝从提交进队列算起（含排队等待）；
+ * 「本镜」＝当前这一镜开始出进度算起。
+ *
+ * @param {object} current 运行态
+ */
+function renderTimers(current) {
+  if (!timerShotValue || !timerAllValue) return;
+  const now = Date.now();
+  const totalStart = Number(current?.startedAtMs || 0);
+  const shotStart = Number(current?.shotStartedAtMs || 0);
+  timerAllValue.textContent = formatElapsed(totalStart ? now - totalStart : 0);
+  timerShotValue.textContent = formatElapsed(shotStart ? now - shotStart : 0);
+}
+
+/**
+ * 渲染进度条。
+ *
+ * @param {HTMLElement} container 进度条容器
+ * @param {object} runtime         运行态
+ * @param {boolean} compact        紧凑模式（节点上的小卡片用）
+ */
+function renderRuntime(container, runtime, compact = false) {
+  const active = runtimeIsActive(runtime);
+  const percent = Math.max(0, Math.min(100, Number(runtime.percent || 0)));
+  const copy = el("span", "h3sd-progress-copy");
+  copy.append(el("b", "", runtime.label || "等待生成"), el("small", "", `${Math.round(percent)}%`));
+  const track = el("span", "h3sd-progress-track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-label", runtime.label || "生成进度");
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(Math.round(percent)));
+  const bar = el("i");
+  bar.style.width = `${active ? Math.max(2, percent) : percent}%`;
+  track.append(bar);
+  container.className = `h3sd-progress${compact ? " compact" : ""}${active ? " active" : ""}${runtime.phase === "failed" ? " failed" : ""}`;
+  container.replaceChildren(copy, track);
+}
+
+/**
+ * 渲染一条独立的进度条（底栏用：一条本镜、一条全部镜头）。
+ *
+ * 结构固定三格：**标签（固定宽）｜进度条（自适应）｜百分比（固定宽、右对齐）**。
+ * 三格列宽都是固定的，两条进度条的起点、长度、百分比位置就完全对齐
+ * （之前标签列按内容自适应，上下行文案长度不同 → 两条条一长一短）。
+ *
+ * 百分比单独占一格，不再塞进标签里：分镜进度条的百分比一度整个消失
+ * （非采样阶段标签里没有数字、右边又被单独藏掉，一个数都看不到）。
+ *
+ * @param {HTMLElement} container 容器
+ * @param {string} label     标签，例如「本镜 第 3 镜」
+ * @param {number} percent   0–100
+ * @param {boolean} active   是否正在运行
+ */
+function renderProgressBar(container, label, percent, active) {
+  const value = Math.max(0, Math.min(100, Number(percent || 0)));
+  const copy = el("span", "h3sd-progress-copy");
+  copy.append(el("b", "", label));
+  const track = el("span", "h3sd-progress-track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-label", label);
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(Math.round(value)));
+  const bar = el("i");
+  bar.style.width = `${active ? Math.max(2, value) : value}%`;
+  track.append(bar);
+  // 百分比单独一格：两条进度条的百分比上下对齐，读数时不用来回找。
+  const pct = el("small", "h3sd-progress-pct", `${Math.round(value)}%`);
+  container.className = `h3sd-progress mini${active ? " active" : ""}`;
+  container.replaceChildren(copy, track, pct);
+}
+
+/**
+ * 订阅 ComfyUI 的原生队列事件，把运行阶段如实反映到进度条上。
+ *
+ * ComfyUI 0.44 的事件语义（源码 + 实测抓包确认，见 验收记录.md）：
+ * - `execution_start` / `execution_success` / `execution_error` / `execution_interrupted`
+ *   都带 prompt_id：分别是「本轮开始」「本轮全部执行完毕」「本轮出错」「本轮被中断」。
+ * - `executing` 的 detail **不是消息体**，而是节点 id：
+ *   节点开始执行 → detail = display_node || node；整轮执行完 → detail = null
+ *   （服务端在 execute() 返回之后才发这一条）。它跟「保存文件」没有任何关系。
+ * - `progress` / `progress_state` 带 prompt_id：采样进度，value/max 是数字不是对象。
+ *
+ * 关键点：
+ * - 所有事件都按 prompt_id 严格归属，只接受「当前这一轮」的进度；
+ *   本轮 prompt_id 由提交时 /prompt 响应里的 prompt_id 直接认领（见 installPromptIdProbe），
+ *   还没认领时一律不接受结束类事件，
+ *   否则别轮的收尾事件会串进来，把界面带偏。
+ * - 采样进度换算成 0–92%，留 8% 给解码与落盘。
+ */
+function installRuntimeTracking(node, refreshEntry, onFinished) {
+  if (node.__h3sdShotDeskRuntime) return node.__h3sdShotDeskRuntime;
+  const runtime = makeRuntime();
+  node.__h3sdShotDeskRuntime = runtime;
+  /** 事件是否属于「当前这一轮」：本轮 prompt_id 必须已经绑定，且与事件里的完全一致 */
+  const owns = (detail) => {
+    const promptId = promptIdOf(detail);
+    if (!promptId || !runtime.promptId) return false;
+    return runtime.promptId === promptId;
+  };
+  /** 是否已经收到过「确实属于本轮」的事件（带 prompt_id 且匹配）。
+   *  只有确认之后，无 prompt_id 的信号（如 executing 收尾）才允许收口本轮。 */
+  let confirmed = false;
+  /** 只从「本轮正在执行」的事件里认领 prompt_id；结束类事件绝不认领 */
+  const bind = (detail) => {
+    if (runtime.promptId) return;
+    const promptId = promptIdOf(detail);
+    if (promptId) runtime.promptId = promptId;
+  };
+  const accepts = (detail) => {
+    if (!runtimeIsActive(runtime)) return false;
+    if (!owns(detail)) return false;
+    confirmed = true;
+    return true;
+  };
+  const handlers = {
+    execution_start: (event) => {
+      const detail = event?.detail ?? {};
+      if (!runtimeIsActive(runtime)) return;
+      // 还没认领本轮时，用这一轮的 execution_start 兜底认领（正常情况下
+      // 提交成功时就已经从 /prompt 响应里拿到了 prompt_id，这里只是兜底）。
+      bind(detail);
+      if (!accepts(detail)) return;
+      updateRuntime(runtime, {
+        phase: "running",
+        label: "正在准备 H3 生成",
+        stage: "load",
+        stagePercent: SHOT_STAGES.load.percent,
+        shotPercent: Math.max(runtime.shotPercent, SHOT_STAGES.load.percent),
+      });
+    },
+    progress: (event) => {
+      const detail = event?.detail ?? {};
+      if (!runtimeIsActive(runtime)) return;
+      bind(detail);
+      if (!accepts(detail)) return;
+      const maximum = Number(detail.max || 0);
+      const value = Number(detail.value || 0);
+      const ratio = maximum > 0 ? Math.min(1, value / maximum) : 0;
+      // 采样阶段占 60% 权重：条件构建 15% 起步，按 value/max 走到 75%。
+      const samplerPercent = SHOT_STAGES.sample.percent + SHOT_STAGES.sample.span * ratio;
+      updateRuntime(runtime, {
+        phase: "running",
+        label: runtime.shotIndex ? `正在生成第 ${runtime.shotIndex} 镜` : "H3 正在生成画面",
+        stage: "sample",
+        stagePercent: Math.max(runtime.stagePercent, samplerPercent),
+        shotPercent: Math.max(runtime.shotPercent, samplerPercent),
+        percent: completedPercent(runtime),
+      });
+    },
+    progress_state: (event) => {
+      const detail = event?.detail ?? {};
+      if (!runtimeIsActive(runtime)) return;
+      bind(detail);
+      if (!accepts(detail)) return;
+      // 展开子图的节点 id 形如 <前缀>.shot3_generator，从里面能读出镜号，
+      // 于是「本镜进度」和「所有分镜总进度」都能算出来（用户反馈第 5 条）。
+      //
+      // 坑：ComfyUI 的 progress_state 里，普通节点「开始」时写的是 value=0/max=1，
+      // 「结束」时写的是 value=max=1。只看 value/max 的话，几个加载节点一跑完
+      // 本镜进度就会直接显示 100%（实际采样还没开始）。所以只有 max > 1 的节点
+      // 才算真正的采样步数节点，其余节点只用来判断「哪一镜在忙」。
+      const perShot = {};
+      for (const item of Object.values(detail.nodes || {})) {
+        const index = shotIndexFromNodeId(item?.node_id);
+        if (!index) continue;
+        const value = Number(item?.value || 0);
+        const max = Number(item?.max || 0);
+        const state = String(item?.state || "");
+        const bucket = perShot[index] || { value: 0, max: 0, stepped: false, busy: false };
+        if (max > 1) {
+          bucket.value = Math.max(bucket.value, value);
+          bucket.max = Math.max(bucket.max, max);
+          bucket.stepped = true;
+        }
+        if (state === "running") bucket.busy = true;
+        perShot[index] = bucket;
+      }
+      // 总进度按**分镜完成数**算：已完成镜数 / 本次生成镜数。
+      // 于是这里只需要知道「哪一镜在忙」，步数加权那套算法就不用了。
+      // 当前镜头：优先取「正在采样」的那一镜，其次取「正在跑节点」的那一镜，
+      // 最后才退回到编号最大的那一镜。
+      let activeIndex = 0;
+      for (const [index, item] of Object.entries(perShot)) {
+        if (item.stepped && item.busy) activeIndex = Number(index);
+      }
+      if (!activeIndex) {
+        for (const [index, item] of Object.entries(perShot)) {
+          if (item.busy) activeIndex = Number(index);
+        }
+      }
+      if (!activeIndex) {
+        activeIndex = Object.keys(perShot).map(Number).sort((a, b) => b - a)[0] || 0;
+      }
+      const active = activeIndex ? perShot[activeIndex] : null;
+      // 当前处在哪个链路阶段：落盘 > 解码 > 采样 > 条件构建 > 加载权重。
+      const stage = stageFromNodes(detail.nodes) || runtime.stage;
+      const sampling = active && active.stepped && active.max > 0
+        ? Math.min(1, active.value / active.max)
+        : 0;
+      const shotPercent = stage === "sample"
+        ? SHOT_STAGES.sample.percent + SHOT_STAGES.sample.span * sampling
+        : (SHOT_STAGES[stage]?.percent ?? 0);
+      const nextShotIndex = activeIndex || runtime.shotIndex || 0;
+      const shotChanged = Boolean(nextShotIndex) && nextShotIndex !== runtime.shotIndex;
+      updateRuntime(runtime, {
+        phase: "running",
+        label: activeIndex ? `正在生成第 ${activeIndex} 镜` : "H3 正在生成画面",
+        stage,
+        stagePercent: shotChanged ? shotPercent : Math.max(runtime.stagePercent, shotPercent),
+        shotPercent,
+        shotIndex: nextShotIndex,
+        // 总进度按分镜完成数算（已完成镜数 / 本次生成镜数）。
+        percent: completedPercent(runtime),
+        // 换镜了就重新起「本镜」计时。
+        ...(shotChanged ? { shotStartedAtMs: Date.now() } : {}),
+      });
+    },
+    executing: (event) => {
+      const detail = event?.detail;
+      if (!runtimeIsActive(runtime)) return;
+      // ComfyUI 0.44 的前端把 executing 事件的 detail 换成了「节点 id」而不是消息体：
+      //   节点开始执行 → detail = display_node || node（数字/字符串）
+      //   整轮执行完   → detail = null（服务端在 execute() 返回后才发这一条）
+      // 这类事件没有 prompt_id，分不清是谁的，所以只用来看「有没有节点在跑」，
+      // 不用来推进状态；真正的状态一律由带 prompt_id 的事件决定。
+      const asMessage = detail !== null && typeof detail === "object";
+      const ended = asMessage ? detail.node == null : detail === null;
+      if (!ended) {
+        // 某个节点开始执行：只能说明服务端在干活，不能说明是本轮。
+        // 所以不推进阶段，避免别轮的节点把本轮误判成「已经在生成」。
+        return;
+      }
+      // 整轮执行完毕：这条事件没有 prompt_id，只能在「已经确认是本轮」时兜底收口。
+      if (!confirmed || runtime.phase !== "running") return;
+      updateRuntime(runtime, {
+        phase: "done",
+        label: "生成完成",
+        stage: "done",
+        stagePercent: SHOT_STAGES.done.percent,
+        shotPercent: SHOT_STAGES.done.percent,
+        percent: 100,
+        promptId: "",
+      });
+    },
+    execution_success: (event) => {
+      const detail = event?.detail ?? {};
+      if (!accepts(detail)) return;
+      updateRuntime(runtime, {
+        phase: "done",
+        label: "生成完成",
+        stage: "done",
+        stagePercent: SHOT_STAGES.done.percent,
+        shotPercent: SHOT_STAGES.done.percent,
+        percent: 100,
+        promptId: "",
+      });
+      // 本轮结束：向服务端要一次「这一轮真正落盘了哪些成片」，按镜号回填。
+      onFinished?.(runtime);
+    },
+    execution_error: (event) => {
+      const detail = event?.detail ?? {};
+      if (!accepts(detail)) return;
+      updateRuntime(runtime, { phase: "failed", label: "生成失败，请查看错误报告", percent: 0, promptId: "" });
+    },
+    execution_interrupted: (event) => {
+      const detail = event?.detail ?? {};
+      if (!accepts(detail)) return;
+      updateRuntime(runtime, { phase: "stopped", label: "生成已停止", percent: 0, promptId: "" });
+    },
+  };
+  Object.entries(handlers).forEach(([name, handler]) => api.addEventListener(name, handler));
+  subscribeRuntime(runtime, () => refreshEntry?.());
+  const oldRemoved = node.onRemoved;
+  node.onRemoved = function () {
+    Object.entries(handlers).forEach(([name, handler]) => api.removeEventListener(name, handler));
+    runtime.listeners.clear();
+    return oldRemoved?.apply(this, arguments);
+  };
+  return runtime;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 节点上的启动卡片                                                          */
+/* ------------------------------------------------------------------------ */
+
+/** 统计当前分镜已启用的参考素材数量（与作者原版的"启用素材"计数一致）。 */
+function enabledAssetCount(state) {
+  const shot = state.shots?.find((item) => item.id === state.ui?.active_shot) ?? state.shots?.[0];
+  const assets = shot?.assets ?? {};
+  const groups = [...(assets.images ?? []), ...(assets.videos ?? []), ...(assets.audios ?? [])];
+  const references = groups.filter((slot) => slot.enabled && slot.pool_id).length;
+  const frames = [assets.first_frame, assets.last_frame].filter((slot) => slot?.enabled && slot?.pool_id).length;
+  return references + frames;
+}
+
+/**
+ * 画入口卡片。
+ *
+ * 结构与作者原版一致：头（品牌 / 镜号 / 状态灯）→ 模式条 → 主体（提示词卡 + 启用素材卡）
+ * → 脚（参数摘要 + 「打开一体化总控台」按钮 + 紧凑进度条）。
+ * 卡片上没有"生成"按钮：原版节点只有"打开"一个入口。
+ *
+ * 卡片**只建一次**，之后用返回的 update() 就地改内容。
+ * 以前每次刷新都 replaceWith 一个新节点，节点下方那块视频预览会被反复拆装，
+ * 缩略图就会不停抖动（这是用户实测反馈的第 4 条）。
+ */
+function createEntry(node, state, open) {
+  const runtime = node.__h3sdShotDeskRuntime || makeRuntime();
+  const root = el("div", "h3sd-entry");
+  // 卡片尺寸**写死**：不用百分比宽度。
+  // DOM widget 的盒子宽度是按节点尺寸算出来的，卡片再用百分比去撑盒子，
+  // 两者就互相依赖成反馈环：点一下时盒子量到一个收缩值（实测 500px → 243px），
+  // 卡片就再也回不去了——用户实测反馈「点一下深蓝框体就变大小」。
+  root.style.width = `${ENTRY_SIZE[0] - ENTRY_WIDGET_MARGIN * 2}px`;
+  root.style.height = `${ENTRY_HEIGHT}px`;
+  const head = el("div", "h3sd-entry-head");
+  const brand = el("div", "h3sd-brand", "H3镜导台");
+  const brandNote = el("small", "");
+  brand.append(brandNote);
+  const led = el("span", "h3sd-led", runtime.label || "待命");
+  node._h3sdShotDeskLed = led;
+  head.append(brand, led);
+
+  const rail = el("div", "h3sd-shotrail");
+  const railItems = MODES.map(([code]) => {
+    const item = el("span");
+    rail.append(item);
+    return { code, item };
+  });
+
+  const body = el("div", "h3sd-entry-body");
+  const summary = el("div", "h3sd-entry-summary");
+  const prompt = el("div", "h3sd-entry-card");
+  const promptTitle = el("strong", "");
+  const promptText = el("p", "");
+  prompt.append(promptTitle, promptText);
+  const counter = el("div", "h3sd-entry-card");
+  const counterValue = el("span", "h3sd-count", "0");
+  counter.append(el("strong", "", "启用素材"), counterValue);
+  summary.append(prompt, counter);
+  body.append(summary);
+
+  const foot = el("div", "h3sd-entry-foot");
+  const profile = el("span", "");
+  const compactProgress = el("div");
+  foot.append(profile, button("h3sd-open", "打开一体化总控台", open), compactProgress);
+
+  root.append(head, rail, body, foot);
+  // 不让画布抢走卡片上的指针事件，否则按钮点不动、卡片也拖不动。
+  root.addEventListener("pointerdown", (event) => event.stopPropagation());
+
+  /** 就地刷新卡片内容，不重建任何 DOM。 */
+  const update = (nextState) => {
+    const shots = nextState?.shots ?? [];
+    if (!shots.length) return;
+    const focusIndex = Math.min(Math.max(1, Number(nextState.ui?.focus_index) || 1), shots.length);
+    brandNote.textContent = `第 ${String(focusIndex).padStart(2, "0")} 镜｜共 ${shots.length} 镜`;
+    led.textContent = runtime.label || "待命";
+
+    const active = shots.find((shot) => shot.id === nextState.ui?.active_shot) ?? shots[0];
+    for (const entry of railItems) {
+      entry.item.className = entry.code === active?.mode ? "active" : "";
+    }
+
+    promptTitle.textContent = modeLabel(active?.mode);
+    promptText.textContent = active?.prompt_text || "尚未填写镜头内容";
+    counterValue.textContent = String(enabledAssetCount(nextState));
+
+    const globals = nextState.globals ?? {};
+    const duration = active?.production?.duration_seconds ?? globals.duration_seconds ?? 5;
+    const steps = effectiveStepsLabel(nextState, active);
+    const aspect = String(active?.production?.aspect_ratio ?? globals.aspect_ratio ?? "16:9 横屏").split(" ")[0];
+    const resolution = active?.production?.resolution ?? globals.resolution ?? "480p";
+    profile.textContent = `${aspect} · ${resolution} · ${formatDurationSeconds(duration)}s · ${steps}`;
+    renderRuntime(compactProgress, runtime, true);
+  };
+
+  update(state);
+  return { root, update };
+}
+
+/* ------------------------------------------------------------------------ */
+/* 工作台                                                                    */
+/* ------------------------------------------------------------------------ */
+function openWorkbench(node, state, refreshEntry) {
+  const runtime = node.__h3sdShotDeskRuntime || makeRuntime();
+  let activeIndex = Math.min(Math.max(1, Number(state.ui.focus_index) || 1), state.shots.length);
+  let assetTab = state.ui.active_asset_tab || "images";
+  let removeRuntimeListener = null;
+  let assetNotice = "";
+  /** 中栏的一次性说明（放在模式栏下面，比如衔接方式被自动纠正时）。 */
+  let editorNotice = "";
+  /** 底栏与右栏仪表盘共用的「本次生成几个镜头」计数。 */
+  let footerPlanCount = null;
+  let footerPlanTotal = null;
+  let meterNote = null;
+  /**
+   * 「未保存」徽标的刷新函数。
+   * 声明放在最前面：``save()`` 在任何地方都能调用它，
+   * 而真正的徽标要等顶栏建好之后才存在（所以先用空函数顶上）。
+   */
+  let dirtyBadgeUpdater = () => {};
+
+  const page = el("div", "h3sd-page");
+  page.tabIndex = -1;
+
+  const save = () => {
+    setWidget(node, state);
+    refreshEntry?.();
+    // 有没有「未保存」要实时反映在项目框旁边。
+    dirtyBadgeUpdater();
+  };
+
+  const shot = () => state.shots[activeIndex - 1];
+
+  /**
+   * 参考素材只有「多参」模式会送进 H3。
+   * 用户绑了素材却停在别的模式，成片就会和参考素材毫无关系。
+   * 这里直接把该镜切到多参，并留下一句明确说明。
+   */
+  const ensureReferenceMode = () => {
+    const current = shot();
+    if (!current || current.mode === "Ref2VA") return false;
+    // 「多参续镜 / 首帧续镜 / 尾帧续镜」都锁定了自己的模式，
+    // 不能为了塞参考素材把它们改成多参（那会改掉用户选的衔接方式）。
+    if (allowedModesForContinuity(String(current.continuity?.mode ?? "")).length < 5) return false;
+    current.mode = "Ref2VA";
+    assetNotice = "已切到多参模式：只有多参模式会把参考素材一起送进 H3。";
+    return true;
+  };
+
+  /**
+   * 包一层 field：冲突时给这一行加错误类。
+   * 错误态**只改控件边框**，标签字体与背景都不动。
+   */
+  const conflictField = (label, control, options, isBad) => {
+    const node = field(label, control, options);
+    node.classList.toggle("h3sd-field-error", Boolean(isBad && isBad()));
+    return node;
+  };
+
+  /** 当前状态里所有冲突镜头的序号集合（红框、红字、禁生成都用它）。 */
+  const conflictIndexSet = () => new Set(continuityConflicts(state).map((item) => item.index));
+
+  /**
+   * 改全局档 / 全局生成模式后，**只同步「全局分镜」**：
+   * 完全跟随全局的那些镜头跟着变；自己定过项的镜头保持原样
+   * （可能因此冲突 → 提示行会指出来）。
+   *
+   * @param {Array|null} targets 要同步的镜头（默认＝当前的全局分镜）
+   */
+  const syncGlobalShots = (targets = null) => {
+    const target = String(state.globals?.mode ?? "");
+    if (!target) return;
+    const list = targets ?? (state.shots ?? []).filter((item) => isGlobalShot(item, state));
+    for (const item of list) item.mode = target;
+  };
+
+  /** 模式决定素材页签（与作者原版一致：首帧类走关键帧，其余走参考图）。 */
+  const assetTabForMode = (mode) => (["I2VA", "FL2VA", "L2VA"].includes(String(mode)) ? "keyframes" : "images");
+
+  /**
+   * 本镜最终是不是静音。
+   *
+   * 逐镜覆盖优先（production.audio_mode）；没覆盖就看全局（globals.audio_mode）。
+   */
+  const isShotMuted = (current) => {
+    const override = current?.production?.audio_mode;
+    if (override === AUDIO_MODE_MUTE) return true;
+    if (override === AUDIO_MODE_GENERATE || override === AUDIO_MODE_SOURCE) return false;
+    return state.globals?.audio_mode === AUDIO_MODE_MUTE;
+  };
+
+  /** 全局提示词里可用的 @素材：素材池里的全部条目。 */
+  const globalMentions = () => (state.materials.pool ?? []).map((entry) => ({
+    ...entry,
+    // 高亮按规范化别名匹配，和运行期的别名表是同一个名字。
+    alias: `@${aliasKey(aliasWithoutAt(entry.alias))}`,
+  }));
+
+  /**
+   * 全局提示词里的 @素材：对**所有镜头**生效。
+   *
+   * 每一镜都会把被引用的素材绑定到自己的第一个空闲素材位并启用，
+   * 这样「全局写一次，所有镜头都用得上」才真的成立。
+   */
+  function applyGlobalMentions() {
+    const tokens = mentionTokens(state.globals.prompt_text);
+    if (!tokens.size) return false;
+    let touched = false;
+    for (const shotItem of state.shots) {
+      for (const entry of state.materials.pool ?? []) {
+        const alias = aliasKey(aliasWithoutAt(entry.alias));
+        if (!tokens.has(alias) && !tokens.has(aliasKey(entry.filename))) continue;
+        // 走统一的开启入口：开启顺序＝槽位顺序＝运行期的 <Picture N> 编号顺序。
+        const result = enableMaterialSlot(shotItem, entry);
+        if (!result.ok) continue;
+        touched = true;
+      }
+    }
+    return touched;
+  }
+
+
+  /**
+   * 读取服务端算出来的拼接结果（只读，不建图、不排队）。
+   *
+   * 界面**只显示最终送进模型的那一份提示词**：预览与运行期共用同一套参考包
+   * 构建函数与同一套内核提示词函数，所以这里看到的就是真正会送进 H3 的内容。
+   */
+  async function refreshPromptPreview(output) {
+    output.textContent = "正在计算…";
+    try {
+      const response = await api.fetchApi("/h3sd/prompt-preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ state, shot_id: activeIndex }),
+      });
+      const payload = await response.json();
+      if (!response.ok || payload?.ok === false) {
+        output.textContent = `预览失败：${payload?.error ?? response.status}`;
+        return;
+      }
+      const lines = [];
+      lines.push(payload.prompt || "（内核没有产出提示词）");
+      if (payload.warnings?.length) {
+        lines.push("");
+        lines.push("提醒：");
+        lines.push(...payload.warnings.map((item) => `· ${item}`));
+      }
+      output.textContent = lines.join("\n");
+    } catch (error) {
+      output.textContent = `预览失败：${error?.message ?? error}`;
+    }
+  }
+
+  const setActive = (index) => {
+    const next = Math.min(Math.max(1, index), state.shots.length);
+    activeIndex = next;
+    state.ui.focus_index = next;
+    state.ui.active_shot = shot()?.id ?? "";
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    save();
+  };
+
+  /* --------------------------- 顶栏 --------------------------- */
+  const topbar = el("header", "h3sd-topbar");
+  const topLeft = el("div", "h3sd-topbar-left");
+  const kicker = el("span", "h3sd-kicker", "ShotDirector");
+  const title = el("span", "h3sd-title", "H3镜导台");
+  /* 发行版本徽标：一眼看清自己装的是哪一版（产品版本 5.0 管的是状态格式，不显示在这里）。 */
+  const version = el("span", "h3sd-version", `v${RELEASE_VERSION}`);
+  version.title = `发行版本 v${RELEASE_VERSION}`;
+  const shotId = el("span", "h3sd-shot-id");
+
+  /**
+   * 项目选择器 + 保存项目。
+   *
+   * 「项目」现在有两层：
+   * - **项目文件**（服务器上的快照）：点「保存项目」写进去，切项目时读出来；
+   * - **工作台当前状态**（节点 widget）：随手改都会写进节点。
+   *
+   * 两者的差异就是「未保存」：右上角 × 关闭、切项目、新建项目时都会问一句。
+   */
+  const projectBox = el("div", "h3sd-project-box");
+  const projectInput = el("input");
+  projectInput.type = "text";
+  projectInput.className = "h3sd-project-input";
+  projectInput.value = normalizeProjectName(state.project?.name);
+  projectInput.placeholder = PENDING_PROJECT_LABEL;
+  projectInput.title = `项目名称：成片会落在 output/${PROJECT_DIRNAME}/<项目名>/；未命名时不能生成`;
+  const projectSelect = el("select");
+  projectSelect.className = "h3sd-project-select";
+  projectSelect.title = "选择已有项目（载入它最后一次保存的状态）";
+  const projectNewButton = button("h3sd-mini", "新建项目");
+  const projectSaveButton = button("h3sd-mini", "保存项目");
+  projectSaveButton.title = "把当前项目的各项设置存成项目文件（切项目时按它回填）";
+  const projectDeleteButton = button("h3sd-mini danger", "删除项目");
+  projectDeleteButton.title = "删除这个项目的全部内容（快照、素材与成片目录）";
+  const projectDirtyBadge = el("span", "h3sd-project-dirty", "● 未保存");
+  projectDirtyBadge.hidden = true;
+
+  /** 深拷贝一份状态（回滚时要用）。 */
+  const cloneState = (value) => JSON.parse(JSON.stringify(value ?? {}));
+  /** 基线：当前项目「最后一次保存」的状态。 */
+  let baselineState = cloneState(state);
+  let baselineSignature = stateSignature(state);
+
+  const isDirty = () => stateSignature(state) !== baselineSignature;
+  const updateDirtyBadge = () => {
+    projectDirtyBadge.hidden = !isDirty();
+  };
+  dirtyBadgeUpdater = updateDirtyBadge;
+
+  const applyProjectName = (name) => {
+    const clean = normalizeProjectName(name);
+    state.project.name = clean;
+    projectInput.value = clean;
+    // 换项目＝换一套成片：上一部片子还挂在镜头上，面板就会继续显示别的项目的成片。
+    // 所以先清掉各镜的成片记录，再把新项目的成片账本拉回来。
+    clearShotOutputs(state);
+    save();
+    renderTrack();
+    renderInspector();
+    updateDirtyBadge();
+    node.__h3sdPullOutputRecords?.("", clean);
+  };
+
+  /** 用一份新状态整体替换当前状态（原地改同一个对象，入口卡片才不会停在旧状态上）。 */
+  const replaceState = (next) => {
+    Object.keys(state).forEach((key) => delete state[key]);
+    Object.assign(state, next);
+  };
+
+  const loadProjects = async () => {
+    try {
+      const payload = await h3sdGet("/h3sd/projects");
+      const projects = payload.projects ?? [];
+      projectSelect.replaceChildren();
+      const blank = el("option");
+      blank.value = "";
+      blank.textContent = "选择已有项目…";
+      projectSelect.appendChild(blank);
+      for (const item of projects) {
+        const option = el("option");
+        option.value = item.name;
+        const films = Number(item.films ?? 0);
+        option.textContent = `${item.name}（${films} 个成片｜${item.saved ? "已保存" : "未保存"}）`;
+        projectSelect.appendChild(option);
+      }
+    } catch (error) {
+      projectSelect.replaceChildren();
+    }
+  };
+
+  /** 未保存确认：保存 / 不保存 / 取消。 */
+  const confirmUnsaved = async () => {
+    const choice = await choiceDialog({
+      title: "有未保存的修改",
+      message: [
+        "当前项目的设置已经改过，但还没有保存。",
+        "",
+        "· 保存：先存成项目文件，再继续",
+        "· 不保存：这些修改作废，回到最后一次保存的状态",
+        "· 取消：什么都不做",
+      ].join("\n"),
+      choices: [
+        { id: "save", label: "保存", kind: "primary" },
+        { id: "discard", label: "不保存" },
+        { id: "cancel", label: "取消" },
+      ],
+    });
+    return choice ?? "cancel";
+  };
+
+  /** 保存项目：把当前设置写进服务器上的项目文件。 */
+  const saveProject = async () => {
+    // 未命名项目不保存：保存文件名就是项目名，没有名字就没有归属。
+    if (!projectIsNamed(state)) {
+      await alertDialog({
+        title: "项目未命名",
+        message: "当前是「待命名项目」。\n请先在左上角给这个项目起个名字，再保存项目。",
+      });
+      return false;
+    }
+    const name = normalizeProjectName(state.project?.name);
+    try {
+      await h3sdPost("/h3sd/projects/save", { name, state });
+    } catch (error) {
+      await alertDialog({ title: "保存失败", message: `保存项目失败：${error?.message ?? error}` });
+      return false;
+    }
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    updateDirtyBadge();
+    await loadProjects();
+    return true;
+  };
+
+  /** 切到另一个项目：载入它最后一次保存的状态。 */
+  const switchProject = async (name) => {
+    if (isDirty()) {
+      const choice = await confirmUnsaved();
+      if (choice === "cancel") return;
+      if (choice === "save" && !(await saveProject())) return;
+    }
+    let snapshot = null;
+    try {
+      const payload = await h3sdGet(`/h3sd/projects/load?name=${encodeURIComponent(name)}`);
+      snapshot = payload?.state ?? null;
+    } catch (error) {
+      snapshot = null;
+    }
+    const next = snapshot ? mergeState(snapshot) : defaultState();
+    next.project.name = name;
+    replaceState(next);
+    activeIndex = Math.min(Math.max(1, Number(state.ui?.focus_index) || 1), state.shots.length);
+    state.ui.focus_index = activeIndex;
+    state.ui.active_shot = state.shots[activeIndex - 1]?.id ?? "";
+    clearShotOutputs(state);
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    projectInput.value = name;
+    save();
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    updateDirtyBadge();
+    node.__h3sdPullOutputRecords?.("", name);
+    await loadProjects();
+  };
+
+  /** 新建项目：开一个全新空白项目（1 个空镜头）。 */
+  const newProject = async () => {
+    const name = projectInput.value.trim();
+    if (!name) {
+      await alertDialog({ title: "项目名不能为空", message: "先给这个项目起个名字。" });
+      return;
+    }
+    if (isDirty()) {
+      const choice = await confirmUnsaved();
+      if (choice === "cancel") return;
+      if (choice === "save" && !(await saveProject())) return;
+    }
+    try {
+      await h3sdPost("/h3sd/projects/create", { name });
+    } catch (error) {
+      await alertDialog({ title: "新建项目失败", message: `新建项目失败：${error?.message ?? error}` });
+      return;
+    }
+    const next = defaultState();
+    next.project.name = name;
+    replaceState(next);
+    activeIndex = 1;
+    assetTab = "images";
+    assetNotice = "";
+    projectInput.value = name;
+    clearShotOutputs(state);
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    save();
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    updateDirtyBadge();
+    node.__h3sdPullOutputRecords?.("", name);
+    await loadProjects();
+  };
+
+  /**
+   * 输入项目名的二次确认框。
+   *
+   * 删除项目不可逆，所以除了确认弹窗还要用户亲手把项目名敲一遍。
+   *
+   * @param {string} name 项目名
+   * @returns {Promise<string|null>} 输入的名字；取消返回 null
+   */
+  function promptProjectName(name) {
+    ensureModalStyles();
+    return new Promise((resolve) => {
+      const overlay = el("div", "h3sd-modal");
+      const card = el("section", "h3sd-confirm-card");
+      const head = el("header", "h3sd-modal-head");
+      head.append(el("h2", "", "再确认一次"));
+      const body = el("div", "h3sd-confirm-body");
+      body.append(el("div", "", `请输入项目名「${name}」以确认删除：`));
+      const input = el("input", "h3sd-input");
+      input.type = "text";
+      input.placeholder = name;
+      body.appendChild(input);
+      const foot = el("footer", "h3sd-modal-foot");
+      const close = (result) => {
+        overlay.remove();
+        resolve(result);
+      };
+      foot.append(el("small", "", ""));
+      foot.append(button("h3sd-btn", "取消", () => close(null)));
+      foot.append(button("h3sd-btn danger", "删除项目", () => close(input.value.trim())));
+      card.append(head, body, foot);
+      overlay.appendChild(card);
+      overlay.addEventListener("pointerdown", (event) => {
+        if (event.target === overlay) close(null);
+      });
+      document.body.appendChild(overlay);
+      input.focus();
+    });
+  }
+
+  /**
+   * 删除项目：确认弹窗列出待删清单 → 要求输入项目名二次确认 → 调删除接口。
+   *
+   * 删除成功后当前工作台回到空白状态（项目名、镜头、素材引用都清掉），
+   * 项目列表重新拉一遍。
+   */
+  const deleteProject = async () => {
+    const name = normalizeProjectName(state.project?.name);
+    if (!name) {
+      await alertDialog({ title: "项目未命名", message: "当前是「待命名项目」，没有可删除的项目。" });
+      return;
+    }
+    let preview = null;
+    try {
+      preview = await h3sdGet(`/h3sd/projects/delete-preview?name=${encodeURIComponent(name)}`);
+    } catch (error) {
+      await alertDialog({ title: "读取待删清单失败", message: `读取待删清单失败：${error?.message ?? error}` });
+      return;
+    }
+    const items = preview?.items ?? [];
+    const warnings = preview?.warnings ?? [];
+    const lines = [
+      `确认删除项目「${name}」？`,
+      "",
+      "下面这些会被删掉：",
+      ...(items.length
+        ? items.map((item) => `· ${item.label}：${item.path}${item.count ? `（${item.count} 项）` : ""}`)
+        : ["· （没有列出内容）"]),
+    ];
+    if (warnings.length) {
+      lines.push("", "注意：", ...warnings.map((item) => `· ${item}`));
+    }
+    lines.push("", "这一步不可撤销。");
+    const confirmed = await confirmDialog({
+      title: "删除项目",
+      message: lines.join("\n"),
+      confirmText: "继续",
+      cancelText: "取消",
+      danger: true,
+    });
+    if (!confirmed) return;
+    const typed = await promptProjectName(name);
+    if (typed !== name) {
+      if (typed !== null) {
+        await alertDialog({ title: "项目名不匹配", message: "输入的项目名和当前项目不一致，已取消删除。" });
+      }
+      return;
+    }
+    try {
+      await h3sdPost("/h3sd/projects/delete", { name });
+    } catch (error) {
+      await alertDialog({ title: "删除失败", message: `删除失败：${error?.message ?? error}` });
+      return;
+    }
+    // 删掉了：当前工作台回到空白状态。
+    const fresh = defaultState();
+    Object.keys(state).forEach((key) => delete state[key]);
+    Object.assign(state, fresh);
+    activeIndex = 1;
+    assetTab = "images";
+    assetNotice = "";
+    projectInput.value = "";
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    save();
+    updateDirtyBadge();
+    await loadProjects();
+  }
+
+  projectInput.addEventListener("change", () => applyProjectName(projectInput.value));
+  projectSelect.addEventListener("change", () => {
+    const name = projectSelect.value;
+    projectSelect.value = "";
+    if (!name) return;
+    switchProject(name);
+  });
+  projectNewButton.addEventListener("click", newProject);
+  projectSaveButton.addEventListener("click", () => saveProject());
+  projectDeleteButton.addEventListener("click", () => deleteProject());
+
+  projectBox.append(projectInput, projectSelect, projectNewButton, projectSaveButton, projectDeleteButton, projectDirtyBadge);
+  topLeft.append(kicker, title, version, shotId, projectBox);
+  loadProjects();
+  /**
+   * 基线初始化：当前项目如果有已保存的快照，就以那份快照为准
+   *（界面上的设置与「最后一次保存」之间的差异才算未保存）。
+   */
+  (async () => {
+    const name = normalizeProjectName(state.project?.name);
+    if (name) {
+      try {
+        const payload = await h3sdGet(`/h3sd/projects/load?name=${encodeURIComponent(name)}`);
+        const snapshot = payload?.state;
+        if (snapshot && typeof snapshot === "object") {
+          baselineState = cloneState(snapshot);
+          baselineSignature = stateSignature(baselineState);
+          updateDirtyBadge();
+          return;
+        }
+      } catch (error) {
+        // 读不到就按「打开工作台时的状态」算。
+      }
+    }
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    updateDirtyBadge();
+  })();
+  const topCenter = el("div", "h3sd-topbar-center");
+  const libraryButton = button("h3sd-mini", "成片库", async () => {
+    try {
+      // 只显示当前项目文件夹里的成片（用户反馈第 7 条）。
+      await openLibraryDialog({ project: state.project?.name || "" });
+    } catch (error) {
+      await alertDialog({ title: "打开成片库失败", message: `打开成片库失败：${error?.message ?? error}` });
+    }
+  });
+  const materialsButton = button("h3sd-mini", "素材库", () => {
+    // 顶栏「素材库」＝项目素材面板：上传、删除、移出都在里面。
+    openPoolDialog({
+      state,
+      shot: shot(),
+      group: assetTab,
+      onChange: () => {
+        renderAssets();
+        renderEditor();
+        save();
+      },
+    });
+  });
+  const exportPackButton = button("", "导出导演包", async () => {
+    // 未命名项目不导出：包名与素材落地目录都依赖项目名，
+    // 兜底成「未命名项目」会在磁盘上造出一个没有主人的目录。
+    if (!projectIsNamed(state)) {
+      await alertDialog({
+        title: "项目未命名",
+        message: "当前是「待命名项目」。\n请先在左上角给这个项目起个名字，再导出导演包。",
+      });
+      return;
+    }
+    // 导出前先拦冲突：包是往外送的，冲突的包流出去 → 对方导入后才发现问题，
+    // 双方返工、还容易互相甩钲。在自己这一侧拦住最省事。
+    const conflicts = continuityConflicts(state);
+    if (conflicts.length) {
+      const lines = [
+        `这个项目里有 ${conflicts.length} 处「镜头模式 × 衔接方式」冲突，导出已拦下：`,
+        "",
+      ];
+      for (const item of conflicts) {
+        lines.push(
+          `· 镜头${item.index}：镜头模式「${modeLabel(item.mode)}」与 生效衔接方式「${item.continuity}」冲突`
+          + `（根因：${item.root === "global" ? "全局衔接方式" : "本镜的衔接方式"}）`,
+        );
+        const candidates = item.candidates ?? [];
+        if (candidates.length) {
+          lines.push(
+            `    可以改成：${candidates.map((name) => `${name}（${continuityEffect(name)}）`).join(" / ")}`,
+          );
+        }
+      }
+      lines.push("");
+      lines.push("请在中间栏逐条改完（改镜头模式或改衔接方式，改哪一边由你决定），再导出。");
+      await alertDialog({ title: "导出被拦下了", message: lines.join("\n") });
+      return;
+    }
+    try {
+      const result = await exportDirectorPack({
+        state,
+        project: state.project?.name || "导演包",
+      });
+      const missing = result.missing ?? [];
+      if (missing.length) {
+        await alertDialog({
+          title: "导出的导演包缺素材",
+          message: `包已经下载，但有 ${missing.length} 份素材文件找不到，没写进包里：\n${missing.map((item) => `· ${item}`).join("\n")}`,
+        });
+      }
+    } catch (error) {
+      await alertDialog({ title: "导出失败", message: `导出失败：${error?.message ?? error}` });
+    }
+  });
+  exportPackButton.title = "把当前项目的成品导演稿与参考素材打成一个 .h3sdpack.zip";
+  // 「清空」：整个工作台回到默认的空白状态。
+  // 为什么单独给一个按钮：改项目名只换名字，分镜、提示词、素材池都还在原地；
+  // 真要推倒重来的时候，得有一个入口把它们一次清干净——而且动手前必须先问一句。
+  async function clearWorkbench() {
+    const confirmed = await confirmDialog({
+      title: "清空工作台",
+      message: [
+        "整个工作台会回到默认的空白状态：",
+        "· 分镜只保留 1 个空镜头，现在这些分镜的提示词与素材绑定全部消失",
+        "· 全局提示词清空",
+        "· 素材池清空（只断引用，不动磁盘文件）",
+        "· 项目名回到「待命名项目」（未命名不能生成）",
+        "",
+        "磁盘上的素材文件、服务器上已有的成片记录都不会被删除。",
+        "这一步不可撤销，确定要清空吗？",
+      ].join("\n"),
+      confirmText: "清空",
+    });
+    if (!confirmed) return;
+    // 原地改同一个 state 对象：工作台内外都指着它，
+    // 换成新对象的话入口卡片会停在旧状态上。
+    const fresh = defaultState();
+    Object.keys(state).forEach((key) => delete state[key]);
+    Object.assign(state, fresh);
+    activeIndex = 1;
+    assetTab = "images";
+    assetNotice = "";
+    projectInput.value = fresh.project.name;
+    // 清空后的状态就是新的基线（没有项目名，也没有可保存的项目）。
+    baselineState = cloneState(state);
+    baselineSignature = stateSignature(state);
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    save();
+    updateDirtyBadge();
+    await loadProjects();
+  }
+  const clearButton = button("h3sd-danger", "清空", clearWorkbench);
+  clearButton.title = "把整个工作台恢复成默认的空白状态（分镜只留 1 个）";
+  const importPackButton = button("", "导入导演包", async () => {
+    // 未命名项目不导入：导入的内容要并入某个项目，素材也要落到项目子目录。
+    if (!projectIsNamed(state)) {
+      await alertDialog({
+        title: "项目未命名",
+        message: "当前是「待命名项目」。\n请先在左上角给这个项目起个名字，再导入导演包。",
+      });
+      return;
+    }
+    openDirectorPackImport({
+      state,
+      onImported: (nextState) => {
+        Object.assign(state, nextState);
+        // 全局提示词里的 @别名 对每一镜都生效：不调用的话，导进来的公共素材
+        // 只会待在素材池里，不会真的绑到各镜的素材位上。
+        applyGlobalMentions();
+        activeIndex = Math.min(Math.max(1, Number(state.ui?.focus_index) || 1), state.shots.length);
+        renderTrack();
+        renderEditor();
+        renderAssets();
+        renderInspector();
+        save();
+      },
+      // 冲突处理窗口里改了档位：重画一遍并存回去。
+      onChanged: () => {
+        renderTrack();
+        renderEditor();
+        renderAssets();
+        renderInspector();
+        save();
+      },
+    });
+  });
+  importPackButton.title = "导入 .h3sdpack.zip、第三方导演台成品包或 v5 时间轴，素材自动落位并填进主体参考素材";
+  // 「素材库」「成片库」搬到左栏各自的位置去了，顶栏只剩这三个入口。
+  // 顺序按「清空 | 导入导演包 | 导出导演包」：破坏性操作放最左，导出放最右。
+  topCenter.append(clearButton, importPackButton, exportPackButton);
+  const closeButton = button("h3sd-close", "×", async () => {
+    // 有未保存的改动时，先问一句：保存 / 不保存 / 取消。
+    // 「不保存」＝把状态整体回滚到最后一次保存的样子（节点上也不留这些改动），
+    // 这样「未保存的修改退出后不生效」才是真的。
+    if (isDirty()) {
+      const choice = await confirmUnsaved();
+      if (choice === "cancel") return;
+      if (choice === "save") {
+        if (!(await saveProject())) return;
+      } else {
+        replaceState(cloneState(baselineState));
+        activeIndex = Math.min(Math.max(1, Number(state.ui?.focus_index) || 1), state.shots.length);
+        state.ui.focus_index = activeIndex;
+        state.ui.active_shot = state.shots[activeIndex - 1]?.id ?? "";
+        projectInput.value = normalizeProjectName(state.project?.name);
+        save();
+        renderTrack();
+        renderEditor();
+        renderAssets();
+        renderInspector();
+      }
+    }
+    window.clearInterval(timerHandle);
+    removeRuntimeListener?.();
+    page.remove();
+  });
+  closeButton.setAttribute("aria-label", "关闭工作台");
+
+  /* 帮助抽屉：段落级的长说明都搬到这里，参数行只留问号提示。 */
+  const HELP_SECTIONS = [
+    {
+      title: "模型与运行档位",
+      items: [
+        "主模型、语言核心、视觉核心、声音核心：从没选过时自动填入目录里第一个匹配项（内核默认优先）；目录里一个都没有时面板顶部会挂红色横幅，并且不让开始生成。",
+        "Turbo 加速权重按家族分两个下拉（多参一个、其余四种模式一个），默认不挂：不挂就按参数里的步数跑；挂上之后步数超过权重上限会自动按上限跑。",
+        "「每镜结束卸载模型」：自动＝只有下一镜要换权重家族才卸载并清显存；每镜都卸载＝最稳也最慢；不卸载＝保持旧行为。",
+        "面板底部的文件清单列出这一趟真正会加载的模型，并标出是用户选择还是内核默认。",
+      ],
+    },
+    {
+      title: "主体参考素材",
+      items: [
+        "两行固定：参考人物、参考背景。点输入框展开素材清单，点一下选中、再点一下取消，可以多选。",
+        "选中的素材会同时绑定并开启本镜的素材位：用途声明句与微调提示词只对**已开启**的素材生效，绑着不开的话界面看着有用途、提示词里却没有。",
+        "两个桶互斥：一份素材同一时刻只能在一行里；在另一行点它＝把它挪过来，素材本身仍然留在本镜。",
+        "每份素材下面的微调提示词会追加进它自己的用途声明句（Refine: …），只影响这一份素材。",
+        "只要素材、不想给它用途声明，就别放进这两行：它会作为普通参考素材参与生成，只占编号。",
+      ],
+    },
+    {
+      title: "声音",
+      items: [
+        "全局三档：生成声音 / 使用原声 / 静音。逐镜在右栏「分镜参数」里覆盖（跟随全局 / 生成声音 / 使用原声 / 静音）。",
+        "使用原声优先取参考视频的原声，其次参考音频，都没有就回退成生成声音并提示；静音一定不产音轨。",
+      ],
+    },
+    {
+      title: "衔接方式",
+      items: [
+        "衔接方式五档：独立分镜 / 多参续镜 / 首帧续镜 / 尾帧续镜 / 高级多参续镜。在右栏「分镜参数」里逐镜设，全局那一份是所有镜头的默认值。",
+        "独立分镜：完全硬切，不承接上一镜的任何东西；所有镜头模式都能选。",
+        "多参续镜：上一镜的成片尾帧作为额外参考帧送进 H3，多参考素材保持开启；只在多参模式可用。",
+        "首帧续镜：锁定首帧模式，本镜首帧＝上一镜成片的最后一帧；其它镜头模式不可选。",
+        "尾帧续镜：锁定尾帧模式，本镜尾帧＝上一镜成片的最后一帧；其它镜头模式不可选。",
+        "高级多参续镜＝段间引导：把上一镜的运动上下文接进这一镜；首尾帧模式不适用，其余模式都行。",
+        "选中「高级多参续镜」之后，上下文帧数、引导方式、重绘幅度、保完整会紧跟它出现在同一格里。",
+        "上下文帧数 5 / 22 / 39 / 56：帧数越多动作接得越稳，也越吃显存。",
+        "引导＝把上一镜硬锁进条件；引导+重绘＝把上一镜当运动初值，接缝按重绘幅度重画。",
+        "「保完整」保留上一镜的完整尾巴。首镜没有上一镜，所有续镜方式在首镜自动失效。",
+      ],
+    },
+    {
+      title: "素材库",
+      items: [
+        "「上传素材」把系统里选中的文件复制进项目文件夹（重名自动加 _1 / _2），并全部填进素材池。",
+        "「删除」连磁盘上的文件一起删；「移出素材库」只清引用，磁盘文件保持不动。",
+        "左栏素材列表的开关默认关闭；打开＝绑到本镜该类型的下一个空闲槽位（图 9 / 视 3 / 声 3），关闭＝解绑并释放槽位。",
+        "关键帧（首帧 / 尾帧）走另外两个槽位，不占 9 / 3 / 3 的名额。",
+      ],
+    },
+  ];
+  const helpPanel = el("div", "h3sd-help");
+  helpPanel.hidden = true;
+  helpPanel.append(el("h3", "", "帮助"));
+  for (const section of HELP_SECTIONS) {
+    const block = el("section");
+    block.append(el("strong", "", section.title));
+    for (const item of section.items) block.append(el("p", "", item));
+    helpPanel.appendChild(block);
+  }
+  const helpButton = button("h3sd-mini", "?");
+  helpButton.title = "打开帮助（各面板的说明都在这里）";
+  helpButton.setAttribute("aria-label", "打开帮助");
+  helpButton.addEventListener("click", () => {
+    helpPanel.hidden = !helpPanel.hidden;
+  });
+  const topRight = el("div", "h3sd-topbar-right");
+  topRight.append(helpButton, closeButton);
+  topbar.append(topLeft, topCenter, topRight);
+  page.append(helpPanel);
+
+  /* -------------------------- 镜头轨 -------------------------- */
+  const track = el("section", "h3sd-track");
+  const trackHead = el("div", "h3sd-track-head");
+  const trackTitle = el("strong", "", "镜头轨");
+  const trackNote = el("small", "", "");
+  const trackActions = el("div", "h3sd-mini-row");
+  const addShotButton = button("h3sd-mini", "＋ 添加分镜", () => {
+    const template = defaultShot(state.shots.length + 1);
+    template.prompt_text = "";
+    // 新分镜从空白开始：素材开关默认是关的，带哪些素材由用户自己开。
+    state.shots.push(template);
+    setActive(state.shots.length);
+    assetNotice = "新分镜已创建：素材开关默认关闭，需要的素材自己打开。";
+  });
+  const selectAllButton = button("h3sd-mini", "全选", () => {
+    writeRunPlan(state, state.shots.map((_, index) => index + 1));
+    renderTrack();
+    save();
+  });
+  const selectNoneButton = button("h3sd-mini", "全不选", () => {
+    writeRunPlan(state, []);
+    renderTrack();
+    save();
+  });
+  trackActions.append(addShotButton, selectAllButton, selectNoneButton);
+  // 「成片库」搬到「镜头轨」标题后面：同一行，不另起一行占地方。
+  const trackTitleRow = el("div", "h3sd-track-title-row");
+  trackTitleRow.append(trackTitle, libraryButton);
+  trackHead.append(trackTitleRow, trackNote, trackActions);
+  track.append(trackHead);
+
+  const moveShot = (index, offset) => {
+    const target = index + offset;
+    if (target < 0 || target >= state.shots.length) return;
+    const [item] = state.shots.splice(index, 1);
+    state.shots.splice(target, 0, item);
+    activeIndex = target + 1;
+    state.ui.focus_index = activeIndex;
+    state.ui.active_shot = shot()?.id ?? "";
+    renderTrack();
+    renderEditor();
+    renderAssets();
+    save();
+  };
+
+  const duplicateShot = (index) => {
+    const source = state.shots[index];
+    const copy = JSON.parse(JSON.stringify(source));
+    copy.id = `shot-${Date.now().toString(36)}`;
+    copy.title = `${source.title} 副本`;
+    copy.status = "pending";
+    state.shots.splice(index + 1, 0, copy);
+    setActive(index + 2);
+  };
+
+  const removeShot = async (index) => {
+    if (state.shots.length <= 1) {
+      await alertDialog({ title: "无法删除", message: "至少要保留一个镜头。" });
+      return;
+    }
+    const confirmed = await confirmDialog({
+      title: "删除镜头",
+      message: `确认删除「${state.shots[index].title}」？\n该镜头会从本次生成计划里移除。`,
+      confirmText: "删除",
+      danger: true,
+    });
+    if (!confirmed) return;
+    state.shots.splice(index, 1);
+    const plan = parseRunPlan(state).filter((item) => item <= state.shots.length);
+    writeRunPlan(state, plan);
+    setActive(Math.min(index + 1, state.shots.length));
+  };
+
+  const toggleRun = (index, enabled) => {
+    const plan = new Set(parseRunPlan(state));
+    if (enabled) plan.add(index);
+    else plan.delete(index);
+    writeRunPlan(state, [...plan].sort((a, b) => a - b));
+    renderTrack();
+    save();
+  };
+
+  function renderTrack() {
+    [...track.children].slice(1).forEach((child) => child.remove());
+    const plan = new Set(parseRunPlan(state));
+    state.shots.forEach((item, index) => {
+      const card = el("article", "h3sd-shotcard");
+      if (index + 1 === activeIndex) card.classList.add("active");
+      // 来源徽标：全局分镜（完全跟随全局）／自定分镜（有自己定的项）。
+      // 边框优先级：冲突红 > 选中态青 > 自定浅黄 > 默认深色。
+      const globalShot = isGlobalShot(item, state);
+      card.classList.add(globalShot ? "global" : "own");
+      if (conflictIndexSet().has(index + 1)) card.classList.add("conflict");
+      const badge = el("span", "h3sd-shotcard-badge", globalShot ? "全局" : "自定");
+      const ownItems = ownItemsOfShot(item, state);
+      badge.title = globalShot
+        ? "全局分镜：衔接方式、生成模式与所有参数都跟随全局。"
+        : `自定分镜：自己定了${ownItems.join("、") || "部分设置"}。`;
+      card.append(badge);
+      const top = el("div", "h3sd-shotcard-top");
+      top.append(el("span", "h3sd-shotcard-index", String(index + 1).padStart(2, "0")));
+      const name = el("strong", "", item.title || `镜头${index + 1}`);
+      top.append(name);
+      const meta = el("small", "", `${modeLabel(item.mode)}｜${formatDurationSeconds(item.production?.duration_seconds ?? state.globals.duration_seconds)}s`);
+      const checkLabel = el("label", "h3sd-plan-check");
+      const check = el("input");
+      check.type = "checkbox";
+      check.checked = plan.has(index + 1);
+      check.title = "参与本次生成";
+      check.addEventListener("change", () => toggleRun(index + 1, check.checked));
+      checkLabel.append(check, document.createTextNode("本次生成"));
+      const actions = el("div", "h3sd-shotcard-actions");
+      const up = button("h3sd-mini", "◀", () => moveShot(index, -1));
+      up.title = "前移";
+      up.disabled = index === 0;
+      const down = button("h3sd-mini", "▶", () => moveShot(index, 1));
+      down.title = "后移";
+      down.disabled = index === state.shots.length - 1;
+      const copy = button("h3sd-mini", "⧉", () => duplicateShot(index));
+      copy.title = "复制镜头";
+      const remove = button("h3sd-mini danger", "✕", () => removeShot(index));
+      remove.title = "删除镜头";
+      actions.append(up, down, copy, remove);
+      card.append(top, meta, checkLabel, actions);
+      // 勾选「本次生成」时不能走 setActive：setActive 会重建整条镜头轨，
+      // 复选框一旦被替换，随后的 change 事件就落不到监听器上，计划不会更新。
+      card.addEventListener("click", (event) => {
+        if (event.target.closest(".h3sd-plan-check")) return;
+        setActive(index + 1);
+      });
+      track.append(card);
+    });
+    updatePlanSummary();
+    shotId.textContent = `${normalizeProjectName(state.project.name) || PENDING_PROJECT_LABEL}｜第${activeIndex}镜`;
+  }
+
+  /* -------------------------- 素材区 -------------------------- */
+  const assetsPanel = el("aside", "h3sd-assets");
+  const assetsHead = el("div", "h3sd-section-head");
+  const assetsTitle = el("strong", "", "当前模式素材");
+  const assetsNote = el("small", "", "");
+  const tabs = el("div", "h3sd-tabs");
+  // 「素材库」搬到「当前模式素材」标题后面：同一行。
+  // 原来的四个计数位（图片库 N / 视频库 N / 声音库 N / 关键帧库 N）已经下线：
+  // 左栏现在直接是素材列表，计数没有意义了。
+  const assetsTitleRow = el("div", "h3sd-section-title-row");
+  // 「上传素材」紧跟在「素材库」后面（用户第 26 条）：两个入口并排摆在一起，
+  // 不用再往下翻找上传按钮。上传哪种素材由当前页签决定（参考图 / 参考视频 / 参考声音）；
+  // 关键帧页签不挂它 —— 那一页每行都自带「上传素材」，指哪一行更清楚。
+  const assetUploadButton = button("h3sd-mini", "上传素材", () => {
+    if (assetTab === "keyframes") return;
+    uploadReferenceMaterial(mediaKindFor(assetTab));
+  });
+  assetsTitleRow.append(assetsTitle, materialsButton, assetUploadButton);
+  assetsHead.append(assetsTitleRow, assetsNote, tabs);
+  const assetNoticeBox = el("div");
+  const assetList = el("div", "h3sd-asset-list");
+  assetsPanel.append(assetsHead, assetNoticeBox, assetList);
+
+  /**
+   * 画一条素材列表行：缩略图 + @别名 + 文件名 + 开关。
+   *
+   * 开关默认关闭。打开＝这份素材绑定到本镜该类型的下一个空闲槽位；
+   * 关闭＝解绑并释放槽位。已开启的素材排在最前面（按开启顺序）。
+   *
+   * @param {object} current 当前分镜
+   * @param {object} entry 素材池条目
+   * @returns {HTMLElement} 素材行
+   */
+  /**
+   * 打开素材库并锁定到某个槽位（点缩略图换素材）。
+   *
+   * target：{ kind: "images", index: 0 } ＝参考图片1；
+   *        { keyframe: "first_frame" } ＝首帧关键帧。
+   * 不传 target 就是普通浏览（顶栏「素材库」按钮的老用法）。
+   *
+   * @param {object|null} target 目标槽位
+   */
+  function openPoolForSlot(target) {
+    openPoolDialog({
+      state,
+      shot: shot(),
+      group: target?.kind ?? assetTab,
+      target,
+      onChange: () => {
+        renderAssets();
+        renderEditor();
+        save();
+      },
+    });
+  }
+
+  /**
+   * 把一个文件传进素材池：复制进项目文件夹 → 写进素材池。
+   *
+   * 左栏（参考素材行 / 关键帧行）与素材库共用这一条流程：
+   * 重名自动加 _1 / _2，不会覆盖项目文件夹里的同名文件。
+   *
+   * @param {File} file 待上传的文件
+   * @param {string} kind image / video / audio
+   * @returns {Promise<object>} 新的素材池条目
+   */
+  async function uploadFileToPool(file, kind) {
+    const subfolder = await projectMaterialSubdir(state.project?.name ?? "");
+    const result = await uploadIntoPool(file, {
+      kind,
+      subfolder,
+      pool: state.materials?.pool ?? [],
+    });
+    state.materials.pool = result.pool;
+    return result.entry;
+  }
+
+  /**
+   * 参考素材区上传：复制进项目文件夹 → 写进素材库 → 自动占用本镜该类型的下一个空闲槽位。
+   *
+   * 槽位满了要明确提示，不静默失败。
+   *
+   * @param {string} kind image / video / audio
+   */
+  async function uploadReferenceMaterial(kind) {
+    const input = el("input");
+    input.type = "file";
+    input.accept = kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*";
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const current = shot();
+      if (!current) return;
+      try {
+        const entry = await uploadFileToPool(file, kind);
+        const enabled = enableMaterialSlot(current, entry);
+        if (!enabled.ok) {
+          await alertDialog({
+            title: "素材位已满",
+            message: enabled.reason ?? "本镜的素材位已经满了。",
+          });
+          renderAssets();
+          save();
+          return;
+        }
+        ensureReferenceMode();
+        renderAssets();
+        save();
+      } catch (error) {
+        await alertDialog({ title: "上传失败", message: `上传失败：${error?.message ?? error}` });
+      }
+    });
+    input.click();
+  }
+
+  /**
+   * 参考素材行的「上传素材 / 更换素材」。
+   *
+   * 已经占着槽位 → 换掉那个槽位里的素材（原来那份留在素材库里，只是不再被本镜引用）；
+   * 还没进本镜 → 占用该类型下一个空闲槽位（与顶部「上传素材」同一套行为）。
+   *
+   * @param {object} current 当前分镜
+   * @param {object} entry 这一行对应的素材池条目
+   * @param {string} group 素材分组：images / videos / audios
+   * @param {number} index 它占着的槽位下标；-1＝还没进本镜
+   */
+  async function uploadIntoSlot(current, entry, group, index) {
+    const kind = entry.kind ?? "image";
+    const input = el("input");
+    input.type = "file";
+    input.accept = kind === "image" ? "image/*" : kind === "video" ? "video/*" : "audio/*";
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      try {
+        const newEntry = await uploadFileToPool(file, kind);
+        const slots = current.assets?.[group] ?? [];
+        const oldSlot = index >= 0 ? slots[index] : null;
+        const oldId = oldSlot?.pool_id ?? "";
+        const oldIncludeAudio = Boolean(oldSlot?.include_audio);
+        // 先开新的：位满时旧素材还留在原位，不会先把用户的素材拆了。
+        const enabled = enableMaterialSlot(current, newEntry);
+        if (!enabled.ok) {
+          await alertDialog({
+            title: "素材位已满",
+            message: enabled.reason ?? "本镜的素材位已经满了。",
+          });
+          renderAssets();
+          save();
+          return;
+        }
+        if (oldId && oldId !== newEntry.id) {
+          // 换掉：旧素材从本镜移出（素材库条目保留，只是不再被本镜引用）。
+          releaseMaterialSlot(current, oldId);
+        }
+        // 视频槽位的「原声」开关跟着素材走：换素材不该把设置弄丢。
+        if (oldIncludeAudio && enabled.slot && enabled.slot !== oldSlot) {
+          enabled.slot.include_audio = true;
+        }
+        ensureReferenceMode();
+        renderAssets();
+        save();
+      } catch (error) {
+        await alertDialog({ title: "上传失败", message: `上传失败：${error?.message ?? error}` });
+      }
+    });
+    input.click();
+  }
+
+  /**
+   * 参考素材行：素材池里的一条素材在本镜的样子。
+   *
+   * 三个动作与关键帧行完全一致：点缩略图替换、上传素材 / 更换素材、移除素材。
+   *
+   * @param {object} current 当前分镜
+   * @param {object} entry 素材池条目
+   * @param {number} [slotIndex] 它占着的槽位下标；-1＝素材池里有、还没进本镜
+   * @returns {HTMLElement} 素材行
+   */
+  function materialRow(current, entry, slotIndex = -1) {
+    const kind = entry.kind ?? "image";
+    const group = assetGroupForKind(kind);
+    const slots = current.assets?.[group] ?? [];
+    // slotIndex ≥ 0＝这一行占着本镜的一个槽位；-1＝还没进本镜。
+    const index = slotIndex >= 0 ? slotIndex : slots.findIndex((item) => item.pool_id === entry.id);
+    const slot = index >= 0 ? slots[index] : null;
+    const on = Boolean(slot?.enabled);
+    const bound = index >= 0;
+    const row = el("article", `h3sd-material-row${on ? " on" : ""}`);
+    const thumb = el("div", "h3sd-material-thumb pick");
+    // 点缩略图：已进本镜的 → 进素材库换掉它占着的那个槽位；
+    // 还没进本镜的 → 直接占一个空位加进来。
+    thumb.title = bound ? "点缩略图到素材库里换素材" : "点缩略图：把这份素材加进本镜参考";
+    thumb.addEventListener("click", async () => {
+      if (bound) {
+        openPoolForSlot({ kind: group, index });
+        return;
+      }
+      const result = enableMaterialSlot(current, entry);
+      if (!result.ok) {
+        await alertDialog({ title: "加不进这个素材", message: result.reason ?? "本镜的素材位已经满了。" });
+        return;
+      }
+      ensureReferenceMode();
+      renderAssets();
+      save();
+    });
+    if (kind === "image") {
+      const image = el("img");
+      image.src = viewUrl(entry.filename);
+      image.alt = entry.alias ?? entry.filename;
+      image.loading = "lazy";
+      thumb.appendChild(image);
+    } else if (kind === "video") {
+      const video = el("video");
+      video.src = viewUrl(entry.filename);
+      video.muted = true;
+      video.preload = "metadata";
+      thumb.appendChild(video);
+    } else {
+      thumb.appendChild(el("span", "", "♪"));
+    }
+    const copy = el("div", "h3sd-material-copy");
+    copy.append(el("strong", "", `@${aliasKey(aliasWithoutAt(entry.alias))}`));
+    copy.append(el("small", "", entry.filename ?? ""));
+    if (bound) {
+      copy.append(el("small", "h3sd-material-slot", `${slotLabel(group, index)} · ${on ? "已开启" : "未开启"}`));
+    }
+    // 用途标注（出镜人物 / 参考背景）：在「主体参考素材」面板里改。
+    const bucket = usageBucketOf(current, entry.id);
+    if (bucket) {
+      copy.append(el("small", "h3sd-asset-usage", `标注：${USAGE_BUCKET_LABELS[bucket]}`));
+    }
+    // 上传：选本机文件放进这个槽位（有素材＝换掉这份；没占槽位＝占下一个空闲位）。
+    const upload = button("h3sd-upload", "上传", () => {
+      uploadIntoSlot(current, entry, group, bound ? index : -1);
+    });
+    upload.title = bound
+      ? "上传一个新文件，替换这个槽位里的素材"
+      : "上传一个文件，占用本镜该类型下一个空闲参考位";
+    copy.append(upload);
+    if (bound) {
+      // 更换素材：到素材库里挑一份放进这个槽位（点缩略图是同一件事，这里做成显式按钮）。
+      const change = button("h3sd-upload", "更换素材", () => {
+        openPoolForSlot({ kind: group, index });
+      });
+      change.title = "到素材库里挑一份，替换这个槽位里的素材";
+      copy.append(change);
+      const remove = button("h3sd-upload h3sd-upload-remove", "移除素材", () => {
+        releaseMaterialSlot(current, entry.id);
+        renderAssets();
+        save();
+      });
+      remove.title = "把这个素材从本镜移出，释放槽位";
+      copy.append(remove);
+    }
+    const cell = el("div", "h3sd-material-cell");
+    if (kind === "video" && slot) {
+      const wrap = el("label", "h3sd-inline-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = Boolean(slot.include_audio);
+      input.title = "同时参考这段视频的原声";
+      input.addEventListener("change", () => {
+        slot.include_audio = input.checked;
+        save();
+      });
+      wrap.append(input, document.createTextNode("原声"));
+      cell.appendChild(wrap);
+    }
+    // 达上限时开关置灰，并说清楚为什么（不是说明，是状态）。
+    const limit = REFERENCE_SLOT_LIMITS[group] ?? slots.length;
+    const enabledCount = slots.filter((item) => item.enabled && item.pool_id).length;
+    const full = enabledCount >= limit;
+    const kindText = kind === "image" ? "图片" : kind === "video" ? "视频" : "声音";
+    const control = toggle(on, async (next) => {
+      if (!next) {
+        // 关闭＝解绑并释放槽位（后面素材的编号会往前挪）。
+        releaseMaterialSlot(current, entry.id);
+        renderAssets();
+        save();
+        return;
+      }
+      const result = enableMaterialSlot(current, entry);
+      if (!result.ok) {
+        await alertDialog({
+          title: "开不了这个素材",
+          message: result.reason ?? "本镜的素材位已经满了。",
+        });
+        renderAssets();
+        return;
+      }
+      ensureReferenceMode();
+      renderAssets();
+      save();
+    });
+    if (!on && full) {
+      control.disabled = true;
+      control.title = `本镜${kindText}参考已达 ${limit} 个（节点上限）`;
+    }
+    cell.appendChild(control);
+    row.append(thumb, copy, cell);
+    return row;
+  }
+
+  /**
+   * 关键帧行：首帧 / 尾帧。
+   *
+   * 关键帧走另外两个槽位，**不占**图片 9 / 视频 3 / 声音 3 的名额。
+   *
+   * @param {object} current 当前分镜
+   * @param {string} which first_frame / last_frame
+   * @param {string} label 首帧 / 尾帧
+   * @returns {HTMLElement} 关键帧行
+   */
+  function keyframeRow(current, which, label) {
+    const slot = current.assets?.[which] ?? { pool_id: "", enabled: false };
+    const entry = poolEntryById(state, slot.pool_id);
+    const row = el("article", `h3sd-material-row${slot.enabled ? " on" : ""}`);
+    const thumb = el("div", "h3sd-material-thumb");
+    // 关键帧：点缩略图（包括空槽位的「＋」）进素材库换素材。
+    thumb.classList.add("pick");
+    thumb.title = "点缩略图到素材库里换素材";
+    thumb.addEventListener("click", () => openPoolForSlot({ keyframe: which }));
+    if (entry) {
+      const image = el("img");
+      image.src = viewUrl(entry.filename);
+      image.alt = label;
+      thumb.appendChild(image);
+    } else {
+      thumb.appendChild(el("span", "", "＋"));
+    }
+    const copy = el("div", "h3sd-material-copy");
+    copy.append(el("strong", "", label));
+    copy.append(el("small", "", entry ? entry.filename : "尚未绑定素材"));
+    // 上传：选本机文件放进这个关键帧（有素材＝换掉这份，没有＝填进去）。
+    const upload = button("h3sd-upload", "上传", async () => {
+      const input = el("input");
+      input.type = "file";
+      input.accept = "image/*";
+      input.addEventListener("change", async () => {
+        const file = input.files?.[0];
+        if (!file) return;
+        try {
+          // 走共用上传流程（uploadFileToPool → uploadIntoPool）：
+          // 文件落在本项目的素材子目录，素材库里就能把它当「本项目产物」删掉；
+          // 重名自动加 _1 / _2，不再覆盖项目文件夹里的同名文件。
+          const newEntry = await uploadFileToPool(file, "image");
+          slot.pool_id = newEntry.id;
+          slot.enabled = true;
+          renderAssets();
+          save();
+        } catch (error) {
+          await alertDialog({ title: "上传失败", message: `上传失败：${error?.message ?? error}` });
+        }
+      });
+      input.click();
+    });
+    upload.title = "上传一张图，放进这个关键帧";
+    copy.append(upload);
+    // 更换素材：到素材库里挑一张放进这个关键帧（点缩略图是同一件事）。
+    const change = button("h3sd-upload", "更换素材", () => {
+      openPoolForSlot({ keyframe: which });
+    });
+    change.title = "到素材库里挑一张，放进这个关键帧";
+    copy.append(change);
+    if (entry) {
+      const remove = button("h3sd-upload h3sd-upload-remove", "移除素材", () => {
+        slot.pool_id = "";
+        slot.enabled = false;
+        renderAssets();
+        save();
+      });
+      remove.title = "把这个关键帧清空";
+      copy.append(remove);
+    }
+    const cell = el("div", "h3sd-material-cell");
+    cell.appendChild(
+      hintIcon(
+        hintText(
+          which === "first_frame" ? REF_HINTS.startSlot : REF_HINTS.endSlot,
+          which === "first_frame"
+            ? "这一镜的开场画面。「首帧续镜」时首帧由上一镜的成片尾帧自动注入，这里绑的图不参与；其余模式用这里绑定的首帧。"
+            : "这一镜的结束画面。「尾帧续镜」时尾帧由上一镜的成片尾帧自动注入，这里绑的图不参与；其余模式用这里绑定的尾帧。",
+        ),
+      ),
+    );
+    cell.appendChild(
+      toggle(Boolean(slot.enabled), async (next) => {
+        if (next && !slot.pool_id) {
+          await alertDialog({ title: "还缺素材", message: "先给这个关键帧上传一张图。" });
+          return;
+        }
+        slot.enabled = next;
+        renderAssets();
+        save();
+      }),
+    );
+    row.append(thumb, copy, cell);
+    return row;
+  }
+
+  function renderAssets() {
+    const current = shot();
+    if (!current) return;
+    assetsNote.textContent = `${current.title}｜${modeLabel(current.mode)}`;
+    const kinds = [
+      ["images", "参考图"],
+      ["videos", "参考视频"],
+      ["audios", "参考声音"],
+      ["keyframes", "关键帧"],
+    ];
+    tabs.querySelectorAll(".h3sd-tab").forEach((item) => item.remove());
+    for (const [key, label] of kinds) {
+      const tab = button(`h3sd-tab${assetTab === key ? " active" : ""}`, label, () => {
+        assetTab = key;
+        state.ui.active_asset_tab = key;
+        renderAssets();
+        save();
+      });
+      tabs.append(tab);
+    }
+
+    /* 参考素材是否真的会生效：只有多参模式会把它们送进 H3。 */
+    const referenceCount = countEnabledReferences(current);
+    const usesReferences = current.mode === "Ref2VA";
+    assetNoticeBox.replaceChildren();
+    if (assetNotice) {
+      const note = el("div", "h3sd-notice info");
+      note.append(el("span", "", assetNotice));
+      assetNoticeBox.append(note);
+      assetNotice = "";
+    } else if (!usesReferences && referenceCount > 0) {
+      const note = el("div", "h3sd-notice");
+      const text = el("span");
+      text.append(el("b", "", `${modeLabel(current.mode)}模式不会使用参考素材。`));
+      text.append(document.createTextNode(`本镜已开启 ${referenceCount} 项参考素材，切到多参模式后才会一起送进 H3。`));
+      const jump = button("h3sd-mini", "切到多参模式", () => {
+        current.mode = "Ref2VA";
+        assetNotice = "已切到多参模式：参考素材会随本镜一起送进 H3。";
+        renderEditor();
+        renderAssets();
+        save();
+      });
+      note.append(text, jump);
+      assetNoticeBox.append(note);
+    } else if (!usesReferences && assetTab !== "keyframes") {
+      const note = el("div", "h3sd-notice info");
+      const text = el("span");
+      text.append(el("b", "", "参考素材需要在多参模式下使用。"));
+      text.append(document.createTextNode("开启素材会自动把本镜切到多参模式。"));
+      const jump = button("h3sd-mini", "切到多参模式", () => {
+        current.mode = "Ref2VA";
+        assetNotice = "已切到多参模式：参考素材会随本镜一起送进 H3。";
+        renderEditor();
+        renderAssets();
+        save();
+      });
+      note.append(text, jump);
+      assetNoticeBox.append(note);
+    } else if (usesReferences) {
+      const note = el("div", "h3sd-notice info");
+      note.append(el("span", "", referenceCount
+        ? `多参模式：本镜 ${referenceCount} 项参考素材会一起送进 H3。`
+        : "多参模式：还没有开启参考素材，请至少开启一张参考图、参考视频或参考声音。"));
+      assetNoticeBox.append(note);
+    }
+
+    // 「上传素材」住在标题行里、紧跟「素材库」：参考素材三个页签共用它，
+    // 上传哪种素材由当前页签决定。关键帧页签不挂 —— 那一页每行自带「上传素材」。
+    if (assetTab === "keyframes") {
+      if (assetUploadButton.parentNode) assetUploadButton.remove();
+    } else if (!assetUploadButton.parentNode) {
+      assetsTitleRow.append(assetUploadButton);
+    }
+    if (assetTab !== "keyframes") {
+      const kindText = assetTab === "images" ? "图片" : assetTab === "videos" ? "视频" : "声音";
+      assetUploadButton.title = `把文件复制进项目文件夹并写进素材库，然后自动占用本镜的下一个空闲${kindText}参考位`;
+    }
+
+    assetList.replaceChildren();
+    if (assetTab === "keyframes") {
+      assetList.append(keyframeRow(current, "first_frame", "首帧"));
+      assetList.append(keyframeRow(current, "last_frame", "尾帧"));
+      return;
+    }
+    // 素材列表：本镜已占用的槽位排在前面（按槽位顺序＝运行期编号顺序），
+    // 素材库里还没用上的排在后面 —— 点缩略图就能加进本镜。
+    const kind = mediaKindFor(assetTab);
+    const group = assetGroupForKind(kind);
+    const slots = current.assets?.[group] ?? [];
+    const boundRows = [];
+    for (let index = 0; index < slots.length; index += 1) {
+      const entry = poolEntryById(state, slots[index]?.pool_id ?? "");
+      if (entry) boundRows.push({ entry, index });
+    }
+    const boundIds = new Set(boundRows.map((item) => item.entry.id));
+    const rest = (state.materials?.pool ?? []).filter(
+      (entry) => (entry.kind ?? "image") === kind && !boundIds.has(entry.id),
+    );
+    if (!boundRows.length && !rest.length) {
+      assetList.append(el("p", "h3sd-empty-line", "素材库里还没有这类素材。点上面的「上传素材」或「素材库」加进来。"));
+      return;
+    }
+    for (const item of boundRows) {
+      assetList.append(materialRow(current, item.entry, item.index));
+    }
+    if (rest.length) {
+      const kindText = kind === "image" ? "图片" : kind === "video" ? "视频" : "声音";
+      assetList.append(el("p", "h3sd-asset-subhead", `素材库里还有 ${rest.length} 份${kindText}没用上：点缩略图加进本镜。`));
+      for (const entry of rest) {
+        assetList.append(materialRow(current, entry, -1));
+      }
+    }
+  }
+
+  /* --------------------------- 编辑区 -------------------------- */
+  const editor = el("section", "h3sd-editor");
+
+  /**
+   * 「开始生成」按钮在下面才创建，这里先留一个位置。
+   *
+   * 为什么要提前声明：冲突禁用状态必须在**状态一变就重算**。
+   * 只在运行态同步（syncRuntime）里算一次的话，用户改完衔接方式，
+   * 按钮看上去还是可点的——那等于没拦。
+   */
+  let runButton = null;
+
+  /**
+   * 有「镜头模式 × 生效衔接方式」冲突时，把「开始生成」锁住。
+   * 运行中不动它（那时按钮要能点「停止生成」），那一段由 syncRuntime 管。
+   *
+   * @returns {void}
+   */
+  const lockRunButtonOnConflict = () => {
+    if (!runButton) return;
+    if (runtimeIsActive(runtime) || runtime.phase === "stopping") return;
+    const blocking = continuityConflicts(state).filter((item) => parseRunPlan(state).includes(item.index));
+    runButton.disabled = blocking.length > 0;
+    runButton.title = blocking.length > 0
+      ? `有 ${blocking.length} 处镜头模式与衔接方式冲突，请先改掉再生成`
+      : "按当前参数生成选中的镜头";
+  };
+
+  function renderEditor() {
+    const current = shot();
+    if (!current) return;
+    /* 编辑区要整个换掉了：先把还开着的浮层菜单收掉，别留下没人管的孤儿菜单。 */
+    closeAllOverlays();
+    editor.replaceChildren();
+
+    // 模式栏：五个模式**永远都能点**（模式优先语义）。
+    // 与生效衔接方式不兼容时**不自动改任何一方** —— 由提示行指出冲突，改哪一边由用户决定。
+    // 每种镜头模式是干什么的：悬浮在按钮上就能看到，不用猜。
+    const MODE_HINTS = {
+      T2VA: "文生音视频：只靠提示词生成画面与声音，不需要任何素材。",
+      I2VA: "首帧音视频：从这张首帧开始；「首帧续镜」时首帧自动换成上一镜的尾帧。",
+      FL2VA: "首尾帧音视频：开场与结束画面都指定，中间由模型补全。",
+      L2VA: "尾帧音视频：指定这一镜的结束画面，倒着铺开整镜；「尾帧续镜」时这里接上一镜的尾帧。",
+      Ref2VA: "多参音视频：参考图、参考视频、参考声音一起送进 H3；「多参续镜」时上一镜的尾帧也作为一张额外参考帧。",
+    };
+    const modebar = el("div", "h3sd-modebar");
+    for (const [code, label] of modeOptions()) {
+      const modeButton = button(
+        `h3sd-mode${current.mode === code ? " active" : ""}`,
+        label,
+        async () => {
+          // 模式优先：只改镜头模式，**不动衔接方式**。
+          // 与生效衔接方式不兼容时由提示行指出冲突，改哪一边由用户自己决定。
+          current.mode = code;
+          // 素材页签跟着模式走（与作者原版一致）。
+          assetTab = assetTabForMode(code);
+          state.ui.active_asset_tab = assetTab;
+          // Turbo 权重按家族拆成两个下拉：镜头只拿自己家族的权重，
+          // 所以切换模式不会再出现「权重不支持该模式」的报错。
+          renderEditor();
+          renderAssets();
+          renderInspector();
+          renderTrack();
+          save();
+        },
+      );
+      modeButton.title = MODE_HINTS[code] ?? label;
+      modebar.append(modeButton);
+    }
+    editor.append(modebar);
+    if (editorNotice) {
+      const notice = el("div", "h3sd-notice info h3sd-editor-notice");
+      notice.append(el("span", "", editorNotice));
+      editor.append(notice);
+    }
+    // 冲突提示行：常驻，**只显示本镜的冲突**（只把边框变红，字体与背景不变）。
+    // 别的镜头有冲突：在那一镜的卡片上标红，生成按钮拦停——不在中栏刷屏。
+    // 这里是**只读指引**：不给批量改写按钮，改哪一边由用户自己决定。
+    const conflicts = continuityConflicts(state).filter((item) => item.index === activeIndex);
+    if (conflicts.length) {
+      const notice = el("div", "h3sd-notice info h3sd-conflict-notice");
+      for (const item of conflicts) {
+        const row = el("div", "h3sd-conflict-row");
+        const head = el("div");
+        head.append(el("b", "", `镜头 ${item.index}`));
+        head.append(document.createTextNode(
+          `：镜头模式「${modeLabel(item.mode)}」与 生效衔接方式「${item.continuity}」不兼容`
+            + `（根因：${item.root === "global" ? "全局衔接方式" : "本镜的衔接方式"}）`));
+        const guide = el("div", "h3sd-conflict-guide");
+        guide.append(document.createTextNode(
+          `可以改成：${item.candidates.map((name) => `${name}（${continuityEffect(name)}）`).join(" / ")}`));
+        row.append(head, guide);
+        notice.append(row);
+      }
+      editor.append(notice);
+    }
+
+    const take = el("div", "h3sd-take");
+    const titleInput = textInput(current.title, (value) => {
+      current.title = value;
+      renderTrack();
+      save();
+    });
+    const meta = el("span", "", `镜头 ${activeIndex}｜${modeLabel(current.mode)}｜${formatDurationSeconds(current.production?.duration_seconds ?? state.globals.duration_seconds)}s`);
+    take.append(titleInput, meta);
+    editor.append(take);
+
+    // 全局提示词：所有镜头共用，排在各镜提示词之前（用户反馈第 12 条）。
+    // 说明挂在标签旁的问号上，正文只留控件。
+    const globalHead = el("div", "h3sd-field");
+    const globalLabel = el("label", "h3sd-label");
+    globalLabel.append(document.createTextNode("全局提示词"));
+    globalLabel.appendChild(
+      hintIcon(
+        hintText(REF_HINTS.commonPrompt, "所有镜头共用的总设定，排在各镜提示词之前；写 @ 别名可让这份素材对全部镜头生效。"),
+      ),
+    );
+    globalHead.append(globalLabel);
+    editor.append(globalHead);
+    const globalBox = promptBox({
+      value: state.globals.prompt_text ?? "",
+      placeholder: "公共提示词（拼在每一镜提示词前面）：人物身份、画风、世界观、氛围。",
+      compact: true,
+      mentions: globalMentions,
+      candidates: () => state.materials?.pool ?? [],
+      onChange: (value) => {
+        state.globals.prompt_text = value;
+        if (applyGlobalMentions()) {
+          globalBox.refresh();
+          renderAssets();
+        }
+        save();
+      },
+    });
+    editor.append(globalBox.wrap);
+
+    // 主体参考素材（两栏）：左栏挑素材并标注用途，右栏写这一份素材的微调提示词。
+    const usageBox = usagePanel({
+      state,
+      shot: current,
+      muted: isShotMuted(current),
+      onChange: () => {
+        renderAssets();
+        save();
+      },
+      // 选中主体参考＝这一镜要用多参考素材：跟左栏开关同一套逻辑，切到多参模式。
+      // 这里**不重画编辑器**：重画会把刚展开的下拉清单关掉，多选就点不下去了。
+      onPick: () => {
+        ensureReferenceMode();
+        renderAssets();
+        save();
+      },
+      onCommit: save,
+    });
+    editor.append(usageBox);
+
+    // 分镜提示词：按时间轴分行。首行从 0 秒开始，末行结束＝本镜时长。
+    const shotHead = el("div", "h3sd-field");
+    const shotLabel = el("label", "h3sd-label");
+    shotLabel.append(document.createTextNode("分镜提示词"));
+    shotLabel.appendChild(
+      hintIcon(
+        hintText(
+          REF_HINTS.shotPrompt,
+          "一行一个时间段：首行从 0 秒开始，末行结束＝本镜时长；改一行的时间会带动相邻行，「＋行」会把这一格的时间拆成两半。",
+        ),
+      ),
+    );
+    shotHead.append(shotLabel);
+    editor.append(shotHead);
+    const shotDuration = shotDurationSeconds(current, state.globals);
+    // 行提示词按本镜时长摆正（首行 0、末行＝时长、相邻行首尾相接）。
+    current.prompt_rows = normalizePromptRows(current.prompt_rows, shotDuration);
+    current.prompt_text = syncPromptText(current.prompt_rows);
+    const shotBox = promptRowBox({
+      rows: current.prompt_rows,
+      duration: shotDuration,
+      mentions: () => shotMentions(state, current),
+      candidates: () => state.materials?.pool ?? [],
+      onChange: (rows) => {
+        current.prompt_rows = rows;
+        current.prompt_text = syncPromptText(rows);
+        const touched = applyMentionActivation(state, current);
+        if (touched.length) renderAssets();
+        save();
+      },
+      onCommit: save,
+    });
+    editor.append(shotBox.wrap);
+
+    // 提示词拼接预览：放到编辑器最下方（用户反馈第 2 条）。
+    // 最终提示词：默认**收起**。要看了再点开，省得每次编辑都占半屏。
+    const previewDrawer = el("details", "h3sd-drawer");
+    previewDrawer.append(el("summary", "", "最终提示词（送进 H3 的原文）"));
+    const previewOutput = el("pre", "h3sd-preview");
+    previewOutput.textContent = "点下面的按钮，看看这一镜最终会送进 H3 的提示词。";
+    const previewTools = el("div", "h3sd-drawer-grid");
+    previewTools.append(button("h3sd-btn", "预览本镜最终提示词", () => refreshPromptPreview(previewOutput)));
+    previewDrawer.append(previewTools, previewOutput);
+
+    const controls = el("div", "h3sd-controls");
+    controls.append(
+      field("景别", select(SHOTS, current.camera.shot_size, (value) => { current.camera.shot_size = value; save(); }), {
+        hint: "这一镜的取景范围：从远景到特写。写进提示词，决定画面里人物占多大、能看到多少环境。",
+      }),
+      field("镜头速度", select(SPEEDS, current.camera.speed, (value) => { current.camera.speed = value; save(); }), {
+        hint: "镜头运动的快慢。运镜是「怎么动」（推近、环绕），速度是「动多快」，两者一起决定画面节奏。",
+      }),
+      field("人物动作幅度", select(MOTIONS, current.camera.motion_strength, (value) => { current.camera.motion_strength = value; save(); }), {
+        hint: "画面里人物肢体动作的剧烈程度：轻微到强烈。写进提示词，控制人物跑动、转身、挥手的幅度。",
+      }),
+    );
+    editor.append(controls);
+
+    // 运镜独占一行两栏：左栏是原来的运镜下拉，右栏是运镜焦点（自由文本，可 @素材）。
+    const cameraRow = el("div", "h3sd-controls h3sd-controls-2");
+    cameraRow.append(
+      field("运镜", select(MOVEMENTS, current.camera.movement, (value) => { current.camera.movement = value; save(); }), {
+        hint: "镜头的运动方式：推近、拉远、跟拍、环绕等。",
+      }),
+    );
+    const focusBox = promptBox({
+      value: current.camera.movement_focus ?? "",
+      placeholder: "运镜焦点：想让镜头盯住什么？会写进提示词的导演备注，可写 @别名。",
+      mentions: () => shotMentions(state, current),
+      candidates: () => state.materials?.pool ?? [],
+      onChange: (value) => {
+        current.camera.movement_focus = value;
+        save();
+      },
+      onCommit: save,
+    });
+    // 运镜焦点只有一行高：占位文案换行会顶出一条竖滚动条 —— 藏掉滚动条，
+    // 再让框按内容长高（promptBox 建的时候还没进 DOM，量不到高度，自动增高会失效）。
+    focusBox.wrap.classList.add("h3sd-prompt-nobar");
+    cameraRow.append(field("运镜焦点", focusBox.wrap));
+    editor.append(cameraRow);
+    focusBox.refresh();
+
+    const soundDrawer = el("details", "h3sd-drawer");
+    soundDrawer.append(el("summary", "", "声音与配乐"));
+    const soundGrid = el("div", "h3sd-drawer-grid");
+    soundGrid.append(
+      field("环境声与动作声", textArea(current.sound.environment, (value) => { current.sound.environment = value; save(); }, {
+        placeholder: "这一镜里能听见的环境声与动作声，写具体一点：雨声、脚步声、衣料摩擦声…",
+      })),
+      field("背景配乐", textArea(current.sound.music, (value) => { current.sound.music = value; save(); }, {
+        placeholder: "这一镜的背景配乐，写节奏与情绪：低沉鼓点逐渐加速…",
+      })),
+    );
+    soundDrawer.append(soundGrid);
+
+    const negativeDrawer = el("details", "h3sd-drawer");
+    negativeDrawer.append(el("summary", "", "禁止出现的内容"));
+    const negativeGrid = el("div", "h3sd-drawer-grid");
+    negativeGrid.append(
+      field("禁止项", textArea(current.negative, (value) => { current.negative = value; save(); }, {
+        placeholder: "这一镜不想出现的东西（写进提示词的「稳定性约束」；MiniMax H3 没有反向提示词框）：人物复制、脸部漂移、肢体变形…",
+      })),
+      field("额外导演要求", textArea(current.advanced_supplement, (value) => { current.advanced_supplement = value; save(); }, {
+        placeholder: "这一镜额外的硬性要求：人物身份全程一致；结尾稳定停住。",
+      })),
+    );
+    negativeDrawer.append(negativeGrid);
+
+    const styleDrawer = el("details", "h3sd-drawer");
+    styleDrawer.append(el("summary", "", "创作方式与宫格（高级）"));
+    const styleGrid = el("div", "h3sd-drawer-grid");
+    styleGrid.append(
+      field("创作方式", select(INPUT_STYLES, current.input_style, (value) => { current.input_style = value; save(); }), {
+        hint: "提示词怎么组织：标准导演＝按六段结构拆写；时间轴分镜＝按时间段逐行写；高级直通＝原样送进模型。",
+      }),
+      field("分镜图宫格", select(
+        // 宫格只在多参模式下有意义：建图时只有 Ref2VA 才把宫格参数送进导演节点。
+        N_GRIDS.map((value) => [value, value, current.mode !== "Ref2VA"]),
+        current.camera.n_grid,
+        (value) => { current.camera.n_grid = value; save(); },
+      ), {
+        hint: "把一张参考图切成几宫格再读：2 宫格＝上下两块，3 宫格＝三行，依此类推。不使用＝整张图当成一张。",
+      }),
+      field("宫格读取顺序", select(
+        // 同宫格：只有多参模式用得上。
+        GRID_ORDERS.map((value) => [value, value, current.mode !== "Ref2VA"]),
+        current.camera.grid_order,
+        (value) => { current.camera.grid_order = value; save(); },
+      ), {
+        hint: "宫格里几格的先后：从左到右还是从上到下。自定义＝按你写的顺序排。顺序会写进自由提示词。",
+      }),
+    );
+    styleDrawer.append(styleGrid);
+
+    editor.append(soundDrawer, negativeDrawer, styleDrawer);
+    // 提示词拼接预览放最后：先写上面这些，再看拼出来是什么。
+    editor.append(previewDrawer);
+    // 状态可能刚变过（改衔接方式、改模式、改全局档）：重算一次冲突锁定。
+    lockRunButtonOnConflict();
+  }
+
+  /**
+   * 衔接方式这一项的问号说明。
+   *
+   * 用的是**实际生效**的衔接方式（逐镜覆盖优先，其次全局）：
+   * 不勾「跟随全局」时说明不能写全局那一档，否则与下拉框里的值对不上。
+   */
+  function continuityHint(current) {
+    const mode = effectiveContinuityMode(state, current);
+    const own = continuityOwnHint(mode, activeIndex <= 1);
+    // 「高级多参续镜」＝参考工作流里的「段间引导」：只有这一档才叠参考原话。
+    return hintText(mode === SEGMENT_CONTEXT_MODE ? REF_HINTS.segmentContinuity : "", own);
+  }
+
+  /**
+   * 衔接方式这一档**本工作台自己**的说明。
+   *
+   * 五档是本工作台独有的口径，参考工作流没有同名参数，所以这里只有自己的一套话；
+   * 参考那边对应的「段间引导」原话由 continuityHint 叠在上面。
+   *
+   * @param {string} mode 实际生效的衔接方式
+   * @param {boolean} isFirst 是不是首镜
+   * @returns {string} 说明文字
+   */
+  function continuityOwnHint(mode, isFirst) {
+    const allowed = allowedModesForContinuity(mode)
+      .map((code) => MODES.find(([value]) => value === code)?.[1] ?? code)
+      .join("、");
+    if (mode === INDEPENDENT_CONTINUITY_MODE) {
+      return "独立分镜：完全硬切。这一镜不承接上一镜的任何东西（不接尾帧、不接运动上下文），多参考素材照常使用。所有镜头模式都可选。";
+    }
+    if (mode === MULTI_REF_CONTINUITY_MODE) {
+      if (isFirst) {
+        return "首镜没有上一镜可承接：多参续镜从第 2 镜开始生效，首镜这一项自动失效。";
+      }
+      return "多参续镜：上一镜的成片尾帧作为额外参考帧一起送入 H3，多参考素材保持开启。只在多参模式下可用。";
+    }
+    if (mode === FIRST_FRAME_CONTINUITY_MODE) {
+      if (isFirst) {
+        return "首镜没有上一镜可承接：首帧续镜从第 2 镜开始生效，首镜这一项自动失效。";
+      }
+      return "首帧续镜：自动切到首帧模式，多参考素材关闭；本镜首帧 = 上一镜成片的最后一帧。上一镜不在本次生成范围时，需要它已经生成过。";
+    }
+    if (mode === LAST_FRAME_CONTINUITY_MODE) {
+      if (isFirst) {
+        return "首镜没有上一镜可承接：尾帧续镜从第 2 镜开始生效，首镜这一项自动失效。";
+      }
+      return "尾帧续镜：自动切到尾帧模式，多参考素材关闭；本镜尾帧 = 上一镜成片的最后一帧（尾帧模式只有这一个帧口）。上一镜不在本次生成范围时，需要它已经生成过。";
+    }
+    if (isFirst) {
+      return "首镜没有上一镜可承接：高级多参续镜在首镜上不注入上下文，从第 2 镜开始生效。";
+    }
+    return "高级多参续镜（段间引导）：把上一镜的运动上下文接进这一镜。上下文帧数、引导方式与重绘幅度在下面的「高级多参续镜设置」里调。可用模式：" + allowed + "（首尾帧模式不适用）。";
+  }
+
+  /* -------------------------- 参数区 -------------------------- */
+  const inspector = el("aside", "h3sd-inspector");
+  const inspectorHead = el("div", "h3sd-section-head");
+  inspectorHead.append(el("strong", "", "逐镜参数与运行计划"));
+  const inspectorBody = el("div", "h3sd-inspector-body");
+  inspector.append(inspectorHead, inspectorBody);
+
+  /**
+   * 全局声音模式：生成声音 / 使用原声 / 静音。
+   *
+   * 静音＝不加载声音核心、不解码音频，成片是无音轨 mp4；
+   * 使用原声＝优先取参考视频的原声，其次参考音频，都没有就回退成生成声音。
+   */
+  function globalAudioControl() {
+    return select(AUDIO_MODE_OPTIONS, state.globals?.audio_mode ?? AUDIO_MODE_GENERATE, (next) => {
+      state.globals.audio_mode = next;
+      // 旧字段与新字段同步：老工作流与旧接口还读 globals.mute。
+      state.globals.mute = next === AUDIO_MODE_MUTE;
+      save();
+      renderInspector();
+      renderEditor();
+    });
+  }
+
+  /**
+   * 一个「本镜覆盖」参数行。
+   *
+   * 结构：标题 + 问号 + **跟随全局勾选框**（都在标题那一行），下面才是控件。
+   * 勾选框放在标题右边，控件就能占满整行——**左右边缘与右栏「全局参数」
+   * 那一套完全对齐**，两个框看上去就是一对孪生面板。
+   *
+   * @param {string} label 标题
+   * @param {object} options
+   * @param {function} options.get 读当前值（null/undefined＝跟随全局）
+   * @param {function} options.set 写当前值
+   * @param {HTMLElement} options.control 控件
+   * @param {function} [options.parse] 控件值 → 状态值
+   * @param {function} [options.format] 状态值 → 说明文字
+   * @param {function} [options.globalValue] 全局当前值（写进问号说明）
+   * @param {string|function} [options.hint] 问号说明
+   * @param {function} [options.after] 改动后额外要重画的东西
+   * @returns {HTMLElement} 参数行
+   */
+  function overrideRow(label, options) {
+    const {
+      get,
+      set,
+      control,
+      parse = (value) => value,
+      format = (value) => String(value ?? ""),
+    } = options;
+    const value = get();
+    const overridden = value !== null && value !== undefined;
+    const follow = el("input", "h3sd-follow");
+    follow.type = "checkbox";
+    follow.checked = overridden;
+    follow.title = "勾上＝本镜自己定；不勾＝跟随全局";
+    control.disabled = !overridden;
+    const commit = (raw) => {
+      set(parse(raw));
+      save();
+      renderInspector();
+      options.after?.();
+    };
+    control.addEventListener("change", () => commit(control.value));
+    follow.addEventListener("change", () => {
+      set(follow.checked ? parse(control.value) : null);
+      save();
+      renderInspector();
+      options.after?.();
+    });
+    // 「跟随全局：{当前值}」放进问号图标，不占行。
+    return field(label, control, {
+      hint:
+        options.hint
+        ?? (() =>
+          overridden
+            ? "本镜已覆盖全局设置。"
+            : `跟随全局：${format(options.globalValue ? options.globalValue() : "")}`),
+      labelExtra: follow,
+    });
+  }
+
+  /**
+   * 「本镜覆盖」类参数的问号说明：功能说明 + 当前到底用的是哪一份。
+   *
+   * 标题右侧的勾选框只写「跟随全局」四个字，看不出全局那一份具体是什么值；
+   * 这里把两份都写清楚，省得用户来回切换试。
+   *
+   * @param {string} text 这个参数是干什么的
+   * @param {function} isOwn 读「本镜是不是自己定了」
+   * @param {function} globalText 读全局那一份的说明文字
+   * @param {string} [refText] 参考工作流里的同名参数说明（叠在第一行）
+   * @returns {function} hintIcon 能吃的说明函数
+   */
+  function ownOrGlobalHint(text, isOwn, globalText, refText = "") {
+    return () => hintText(refText, `${text} 当前：${isOwn() ? "本镜自己定" : `跟随全局（${globalText()}）`}。`);
+  }
+
+  /** 「本镜覆盖」的一行：读写 production 里的字段。 */
+  function overrideControl(label, key, control, parse, format, options = {}) {
+    const current = shot();
+    const production = current.production ?? (current.production = {});
+    return overrideRow(label, {
+      get: () => production[key] ?? null,
+      set: (value) => {
+        production[key] = value;
+      },
+      control,
+      parse,
+      format,
+      globalValue: () => state.globals[key],
+      ...options,
+    });
+  }
+
+  /**
+   * 段间引导（运动上下文）的设置块。
+   *
+   * 右栏两个框的结构必须一模一样，所以这段设置**两边都出现**：
+   *   · 「分镜参数」里＝逐镜的值，不勾＝跟随全局；
+   *   · 「全局参数」里＝全局的默认值。
+   *
+   * 以前这里还有一个「引用上段」总闸开关，现在已经取消：
+   * 硬切改由衔接方式的「独立分镜」那一档承担，选中「高级多参续镜」
+   * 就一定接上一镜，不需要再单独开关。
+   *
+   * @param {object} options
+   * @param {boolean} [options.overridable] true＝逐镜（可覆盖全局）
+   * @returns {HTMLElement} 设置块
+   */
+  function segmentContextBlock(options = {}) {
+    const overridable = options.overridable === true;
+    const current = shot();
+    const own = current.continuity;
+    const global = state.globals;
+    // 全局那一框要显示**全局自己的值**；逐镜那一框显示实际生效的值
+    // （逐镜覆盖优先，其次全局）。两边都用同一套控件，结构完全一致。
+    const globalValues = {
+      context_frames: Number(global.context_frames ?? DEFAULT_CONTEXT_FRAMES),
+      context_mode: String(global.context_mode ?? "guide"),
+      context_redraw: Number(global.context_redraw ?? DEFAULT_CONTEXT_REDRAW),
+      keep_tail: Boolean(global.keep_tail ?? false),
+    };
+    const effective = overridable ? effectiveContextSettings(state, current) : globalValues;
+    const block = el("div", "h3sd-context-block");
+    block.append(el("strong", "", "高级多参续镜设置"));
+
+    /**
+     * 全局那一份的值怎么写进说明里。别把 guide / continue 这种代码原样甩给用户。
+     */
+    const describe = (key, value) => {
+      if (key === "context_frames") return `${value} 帧`;
+      if (key === "context_mode") {
+        return CONTEXT_MODE_OPTIONS.find(([code]) => code === value)?.[1] ?? String(value ?? "");
+      }
+      if (key === "keep_tail") return value ? "保留完整尾巴" : "裁齐时间轴";
+      return String(value ?? "");
+    };
+
+    /**
+     * 一个设置项：逐镜那边带「跟随全局」勾选框，全局那边不带。
+     *
+     * @param {string} hint 本工作台自己的说明
+     * @param {string} [refText] 参考工作流里的同名参数说明（叠在第一行）
+     */
+    const row = (label, control, key, parse, hint, refText = "") => {
+      if (!overridable) {
+        control.addEventListener("change", () => {
+          global[key] = parse(control.value);
+          save();
+          renderInspector();
+        });
+        return field(label, control, { hint: hintText(refText, hint) });
+      }
+      return overrideRow(label, {
+        get: () => own[key] ?? null,
+        set: (value) => {
+          own[key] = value;
+        },
+        control,
+        parse,
+        format: (value) => String(value ?? ""),
+        globalValue: () => describe(key, global[key]),
+        // 逐镜那边要额外说清楚：当前用的是本镜那一份，还是全局那一份。
+        hint: ownOrGlobalHint(
+          hint,
+          () => own[key] !== null && own[key] !== undefined,
+          () => describe(key, global[key]),
+          refText,
+        ),
+      });
+    };
+
+    /**
+     * 开关项：全局那边直接切；逐镜那边勾上「跟随全局」才生效。
+     *
+     * @param {string} label 标题
+     * @param {string} key 状态字段
+     * @param {string} hint 问号说明
+     * @param {boolean} [startValue] 起始值（不给就用实际生效的值）
+     * @param {string} [refText] 参考工作流里的同名参数说明（叠在第一行）
+     */
+    const toggleRow = (label, key, hint, startValue, refText = "") => {
+      const start = startValue === undefined ? Boolean(effective[key]) : Boolean(startValue);
+      const control = toggle(start, (next) => {
+        if (overridable) own[key] = next;
+        else global[key] = next;
+        save();
+        renderInspector();
+      });
+      control.title = label;
+      if (!overridable) return field(label, control, { hint: hintText(refText, hint) });
+      const follow = el("input", "h3sd-follow");
+      follow.type = "checkbox";
+      follow.checked = own[key] !== null && own[key] !== undefined;
+      follow.title = "勾上＝本镜自己定；不勾＝跟随全局";
+      follow.addEventListener("change", () => {
+        own[key] = follow.checked ? start : null;
+        save();
+        renderInspector();
+      });
+      control.disabled = !follow.checked;
+      return field(label, control, {
+        hint: ownOrGlobalHint(
+          hint,
+          () => own[key] !== null && own[key] !== undefined,
+          () => describe(key, global[key]),
+          refText,
+        ),
+        labelExtra: follow,
+      });
+    };
+
+    block.append(
+      row(
+        "上下文帧数",
+        select(
+          CONTEXT_FRAME_CHOICES.map((value) => [String(value), `${value} 帧`]),
+          String(effective.context_frames),
+        ),
+        "context_frames",
+        (value) => Number(value),
+        "从上一镜带多少帧运动上下文过来：帧数越多动作接得越稳，也越吃显存。",
+        REF_HINTS.contextFrames,
+      ),
+      row(
+        "引导方式",
+        select(CONTEXT_MODE_OPTIONS, effective.context_mode),
+        "context_mode",
+        (value) => String(value),
+        "引导＝把上一镜硬锁进条件；引导+重绘＝把上一镜当运动初值，接缝按重绘幅度重画。",
+        REF_HINTS.continuityMode,
+      ),
+      row(
+        "重绘幅度",
+        textInput(String(effective.context_redraw), () => {}, {
+          type: "number",
+          min: String(MIN_CONTEXT_REDRAW),
+          max: String(MAX_CONTEXT_REDRAW),
+          step: "0.05",
+        }),
+        "context_redraw",
+        (value) => {
+          const parsed = Number.parseFloat(value);
+          return Math.min(
+            MAX_CONTEXT_REDRAW,
+            Math.max(MIN_CONTEXT_REDRAW, Number.isFinite(parsed) ? parsed : DEFAULT_CONTEXT_REDRAW),
+          );
+        },
+        "接缝处重画的比例：0＝硬锁不重画，越大越自由、接缝也越容易跳。只在「引导+重绘」时生效。",
+        REF_HINTS.continuityRedraw,
+      ),
+      toggleRow("保完整", "keep_tail", "开＝保留上一镜的完整尾巴，接缝更自然。", undefined, REF_HINTS.continuityKeepTail),
+    );
+    return block;
+  }
+
+  function renderInspector() {
+    const current = shot();
+    if (!current) return;
+    // 改一个设置就重画整栏的话，滚动位置会被清零（内容先被清空 → scrollTop 归 0），
+    // 用户改完设置就被弹回栏顶。改前记住、改后还原。
+    const keepScroll = inspector.scrollTop;
+    inspectorBody.replaceChildren();
+
+    /* ------------------------------------------------------------------ *
+     * 右栏两个框是**一对孪生面板**：项目、顺序、控件样式完全一样，       *
+     * 逐镜那边多一个标题右侧的「跟随全局」勾选框。                        *
+     * 9 个设置项一一对应，最后一项（参考素材策略）两边都占满整行。        *
+     * ------------------------------------------------------------------ */
+
+    // 段间引导（运动上下文）：两个框里同时出现，结构一模一样。
+    // 只要「全局」或「本镜生效」的衔接方式里有一档是段间引导，两个框都显示这一块——
+    // 否则两个框的设置项数量就会不一样（这正是用户反馈的那一条）。
+    const contextVisible =
+      state.globals.continuity_mode === SEGMENT_CONTEXT_MODE ||
+      effectiveContinuityMode(state, current) === SEGMENT_CONTEXT_MODE;
+
+    // 分镜参数：本镜自己的东西，不勾＝跟随全局。
+    const shotDrawer = el("details", "h3sd-drawer");
+    shotDrawer.open = true;
+    shotDrawer.append(el("summary", "", "分镜参数（本镜覆盖，不勾选＝跟随全局）"));
+    const shotGrid = el("div", "h3sd-drawer-grid");
+    const continuityRow = overrideRow("衔接方式", {
+        get: () => current.continuity.mode ?? null,
+        set: (value) => {
+          // 模式优先：改档位**不改镜头模式**。不兼容时由提示行指出冲突。
+          current.continuity.mode = value;
+        },
+        control: select(
+          // 不置灰：任何档都能选 —— 能选到「消除冲突的那一档」才是关键。
+          CONTINUITY_MODES.map((value) => [value, value]),
+          effectiveContinuityMode(state, current, activeIndex),
+        ),
+        parse: (value) => String(value),
+        globalValue: () => state.globals.continuity_mode,
+        hint: () => continuityHint(current),
+        after: () => {
+          renderEditor();
+          renderAssets();
+          renderTrack();
+        },
+      });
+    // 冲突时这个框的边框变红（只改边框，字体与背景不变）。
+    continuityRow.classList.toggle("h3sd-field-error", conflictIndexSet().has(activeIndex));
+    shotGrid.append(
+      continuityRow,
+      overrideRow("声音模式", {
+        get: () => current.production?.audio_mode ?? null,
+        set: (value) => {
+          current.production = current.production ?? {};
+          current.production.audio_mode = value;
+          current.production.mute = value === null ? null : value === AUDIO_MODE_MUTE;
+        },
+        control: select(AUDIO_MODE_OPTIONS, current.production?.audio_mode ?? state.globals.audio_mode),
+        parse: (value) => String(value),
+        globalValue: () => state.globals.audio_mode,
+        hint: ownOrGlobalHint(
+          "本镜的声音模式。跟随全局时用全局设置；使用原声取参考视频或参考音频的原声，取不到就回退成生成声音。",
+          () => current.production?.audio_mode != null,
+          () => audioModeLabel(state.globals.audio_mode),
+          REF_HINTS.audioMode,
+        ),
+        after: () => {
+          renderEditor();
+          renderAssets();
+        },
+      }),
+      overrideControl("视频时长（秒）", "duration_seconds", durationInput(current.production?.duration_seconds ?? state.globals.duration_seconds, () => {}), (value) => normalizeDurationSeconds(value), (value) => `${formatDurationSeconds(value)}秒`, {
+        after: () => renderEditor(),
+        hint: ownOrGlobalHint(
+          "这一镜成片有多长（2–15 秒）。改这里只影响本镜。",
+          () => current.production?.duration_seconds != null,
+          () => `${formatDurationSeconds(state.globals.duration_seconds)}秒`,
+          REF_HINTS.shotDuration,
+        ),
+      }),
+      overrideControl("质量步数", "steps", select(STEPS.map((value) => `${value}步`), `${current.production?.steps ?? state.globals.steps}步`, () => {}), (value) => Number.parseInt(String(value).replace("步", ""), 10), (value) => `${value}步`, {
+        hint: ownOrGlobalHint(
+          "这一镜跑多少步采样。步数越多越精细也越慢；Turbo 权重有自己的步数上限，超出会自动按上限跑。",
+          () => current.production?.steps != null,
+          () => `${state.globals.steps}步`,
+        ),
+      }),
+      overrideControl("画面比例", "aspect_ratio", select(ASPECTS, current.production?.aspect_ratio ?? state.globals.aspect_ratio, () => {}), (value) => value, (value) => value, {
+        hint: ownOrGlobalHint(
+          "这一镜的画面比例：横屏、竖屏、方形等。和分辨率一起决定输出尺寸。",
+          () => current.production?.aspect_ratio != null,
+          () => String(state.globals.aspect_ratio ?? ""),
+          REF_HINTS.aspectRatio,
+        ),
+      }),
+      overrideControl("分辨率", "resolution", select(RESOLUTIONS, current.production?.resolution ?? state.globals.resolution, () => {}), (value) => value, (value) => value, {
+        hint: ownOrGlobalHint(
+          "这一镜的输出分辨率。分辨率越高越吃显存，显存不够时会被降级处理。",
+          () => current.production?.resolution != null,
+          () => String(state.globals.resolution ?? ""),
+        ),
+      }),
+      overrideControl("随机种子", "seed", textInput(current.production?.seed ?? state.globals.seed, () => {}, { type: "number" }), (value) => Number.parseInt(value, 10), (value) => (Number(value) >= 0 ? String(value) : "每次随机"), {
+        hint: ownOrGlobalHint(
+          "这一镜的随机种子。填 -1＝每次随机；填 0 或别的非负数＝固定种子，每次生成结果一致，方便复现。",
+          () => current.production?.seed != null,
+          () => (Number(state.globals.seed) >= 0 ? String(state.globals.seed) : "每次随机"),
+        ),
+      }),
+      // 生成策略与参考素材策略原本只在全局有，本镜无法单独覆盖；
+      // 这里补上，全局与本镜才是同一套参数（用户反馈第 5 条）。
+      overrideControl("生成策略", "scheduler", select(SCHEDULERS, current.production?.scheduler ?? state.globals.scheduler, () => {}), (value) => value, (value) => value, {
+        hint: ownOrGlobalHint(
+          "这一镜用哪个采样调度器。不同调度器的出片质感和速度不一样。",
+          () => current.production?.scheduler != null,
+          () => String(state.globals.scheduler ?? ""),
+        ),
+      }),
+      overrideControl("参考素材策略", "reference_quality", select(
+        // 参考图缩放只送进多参模式的导演节点与生成器：别的模式下这一项是死的。
+        REFERENCE_QUALITIES.map((value) => [
+          value,
+          value === "match" ? "match（跟随画布）" : "max（高保真但更慢）",
+          current.mode !== "Ref2VA",
+        ]),
+        current.production?.reference_quality ?? state.globals.reference_quality,
+        () => {},
+      ), (value) => value, (value) => value, {
+        hint: ownOrGlobalHint(
+          "多参模式下参考素材怎么贴合画布：match＝跟随画布（快）；max＝高保真但更慢。只在多参模式有意义。",
+          () => current.production?.reference_quality != null,
+          () => String(state.globals.reference_quality ?? ""),
+          REF_HINTS.refImageSize,
+        ),
+      }),
+    );
+    // 段间引导（运动上下文）：两边都出现，结构一样。
+    if (contextVisible) {
+      shotGrid.append(segmentContextBlock({ overridable: true }));
+    }
+    // 最后一项占满整行：两个框的收尾一模一样。
+    shotGrid.lastElementChild?.classList.add("h3sd-span-all");
+
+    shotDrawer.append(shotGrid);
+    inspectorBody.append(shotDrawer);
+
+    // 全局参数：默认展开（用户反馈：全局参数默认展开）。
+    const globalDrawer = el("details", "h3sd-drawer");
+    globalDrawer.open = true;
+    globalDrawer.append(el("summary", "", "全局参数（所有镜头共用）"));
+    const globalGrid = el("div", "h3sd-drawer-grid");
+    globalGrid.append(
+      // 全局生成模式：单独一行放在全局参数第一行（跨两列），保证整体整齐。
+      field("全局生成模式", select(
+        // 只列与当前全局衔接方式兼容的模式：避免「下拉写着 A、实际生效 B」。
+        modeOptions().filter(([code]) =>
+          allowedModesForContinuity(state.globals.continuity_mode).includes(code)),
+        state.globals.mode,
+        (value) => {
+          // 只同步「全局分镜」；自己定过项的镜头不动。
+          const targets = (state.shots ?? []).filter((item) => isGlobalShot(item, state));
+          state.globals.mode = value;
+          syncGlobalShots(targets);
+          editorNotice = "";
+          save();
+          renderInspector();
+          renderEditor();
+          renderAssets();
+          renderTrack();
+        },
+      ), {
+        hint: hintText(
+          REF_HINTS.segmentContinuity,
+          "所有镜头默认的生成模式。完全跟随全局的镜头（「全局分镜」）跟着它变；"
+            + "自己定过生成模式的镜头不受影响。只列出与当前全局衔接方式兼容的模式。",
+        ),
+      }),
+      conflictField("全局衔接方式", select(
+        // 不置灰：任何档都能选。与镜头模式冲突时由提示行指出（哪几镜、可以往哪改）。
+        CONTINUITY_MODES.map((value) => [value, value]),
+        state.globals.continuity_mode,
+        (value) => {
+          const targets = (state.shots ?? []).filter((item) => isGlobalShot(item, state));
+          state.globals.continuity_mode = value;
+          // 全局生成模式要跟全局档保持兼容，否则界面写着 A、实际生效 B。
+          const allowed = allowedModesForContinuity(value);
+          if (!allowed.includes(String(state.globals.mode ?? ""))) {
+            state.globals.mode = allowed[0];
+          }
+          // 只同步「全局分镜」：自定分镜不动（可能因此冲突 → 提示行指出）。
+          syncGlobalShots(targets);
+          editorNotice = "";
+          save();
+          renderInspector();
+          renderEditor();
+          renderAssets();
+          renderTrack();
+        },
+      ), {
+        hint: hintText(
+          REF_HINTS.segmentContinuity,
+          "所有镜头默认的衔接方式；逐镜可以在上面的「分镜参数」里覆盖。五档："
+            + "独立分镜＝完全硬切，所有镜头模式都能选；"
+            + "多参续镜＝上一镜尾帧作为额外参考帧，只在多参模式可用；"
+            + "首帧续镜＝锁定首帧模式；尾帧续镜＝锁定尾帧模式；"
+            + "高级多参续镜＝段间引导，把上一镜的运动上下文接进来，首尾帧模式不适用。",
+        ),
+      }, () => continuityConflicts(state).some((item) => item.root === "global")),
+      // 全局声音模式：所有镜头默认用这一档，逐镜可以在「分镜参数」里改。
+      field("全局声音模式", globalAudioControl(), {
+        hint: hintText(REF_HINTS.audioMode, "所有镜头默认的声音模式：生成声音 / 使用原声 / 静音。"),
+      }),
+      field("全局视频时长（秒）", durationInput(state.globals.duration_seconds, (value) => { state.globals.duration_seconds = value; save(); renderTrack(); renderEditor(); }), {
+        hint: hintText(REF_HINTS.shotDuration, "所有镜头默认的成片时长（2–15 秒）。逐镜可以在「分镜参数」里单独改。"),
+      }),
+      field("全局质量步数", select(STEPS.map((value) => `${value}步`), `${state.globals.steps}步`, (value) => { state.globals.steps = Number.parseInt(value, 10); save(); }), {
+        hint: "所有镜头默认的采样步数。步数越多越精细也越慢；Turbo 权重有步数上限，超出会自动按上限跑。",
+      }),
+      // 画面比例、分辨率、种子原本只能逐镜设置，这里补成全局默认，
+      // 每个镜头仍然可以在「本镜覆盖」里单独改（用户反馈第 5 条）。
+      field("全局画面比例", select(ASPECTS, state.globals.aspect_ratio, (value) => { state.globals.aspect_ratio = value; save(); renderInspector(); renderTrack(); }), {
+        hint: hintText(REF_HINTS.aspectRatio, "所有镜头默认的画面比例：横屏、竖屏、方形等。和分辨率一起决定输出尺寸。"),
+      }),
+      field("全局分辨率", select(RESOLUTIONS, state.globals.resolution, (value) => { state.globals.resolution = value; save(); renderInspector(); renderTrack(); }), {
+        hint: "所有镜头默认的输出分辨率。分辨率越高越吃显存。",
+      }),
+      field("全局随机种子", textInput(state.globals.seed, (value) => { state.globals.seed = Number.parseInt(value, 10); save(); }, { type: "number" }), {
+        hint: "所有镜头默认的随机种子。填 -1＝每次随机；填 0 或别的非负数＝固定种子，每次生成结果一致，方便复现。",
+      }),
+      field("全局生成策略", select(SCHEDULERS, state.globals.scheduler, (value) => { state.globals.scheduler = value; save(); }), {
+        hint: "所有镜头默认的采样调度器。不同调度器的出片质感和速度不一样。",
+      }),
+      field("全局参考素材策略", select(
+        // 全局这一项只有项目里存在多参镜头时才有意义。
+        REFERENCE_QUALITIES.map((value) => [
+          value,
+          value === "match" ? "match（跟随画布）" : "max（高保真但更慢）",
+          !(state.shots ?? []).some((item) => String(item?.mode ?? "") === "Ref2VA"),
+        ]),
+        state.globals.reference_quality,
+        (value) => { state.globals.reference_quality = value; save(); },
+      ), {
+        hint: hintText(
+          REF_HINTS.refImageSize,
+          "多参模式下参考素材怎么贴合画布：match＝跟随画布（快）；max＝高保真但更慢。只在多参模式有意义。",
+        ),
+      }),
+    );
+    // 段间引导：全局这一框与分镜参数同时显示这一块。
+    if (contextVisible) {
+      globalGrid.append(segmentContextBlock({ overridable: false }));
+    }
+    // 「全局生成模式」在第一行并且独占整行；末项（参考素材策略）同样独占整行。
+    globalGrid.firstElementChild?.classList.add("h3sd-span-all");
+    globalGrid.lastElementChild?.classList.add("h3sd-span-all");
+
+    globalDrawer.append(globalGrid);
+    inspectorBody.append(globalDrawer);
+
+    // 模型与运行档位是常驻面板：用户要能随时看到并手动切换用哪个模型。
+    inspectorBody.append(modelPanel());
+
+    const meter = el("div", "h3sd-meter");
+    const effective = current.production?.duration_seconds ?? state.globals.duration_seconds;
+    meterNote = el("p", "");
+    meter.append(
+      el("strong", "", `${state.globals.resolution} / ${formatDurationSeconds(effective)}s`),
+      meterNote,
+    );
+    inspectorBody.append(meter);
+    updatePlanSummary();
+
+    const results = el("section", "h3sd-results");
+    inspectorBody.append(results);
+    renderResults(results);
+    // 还原滚动位置：重画之后用户还停在刚才那一段，不会被弹回栏顶。
+    inspector.scrollTop = keepScroll;
+  }
+
+  /**
+   * 「模型与运行档位」面板。
+   *
+   * 「生成路线」菜单已经删除：模型和核心文件**全部手动选取**。
+   * 下拉里一共六项——多参主模型、其余四模式主模型、语言核心、视觉核心、
+   * 声音核心，以及 Turbo 加速权重（LoRA）。Turbo 权重的步数上限从文件名
+   * 自动读出来，参数步数超过上限时按上限跑，不会报错。
+   *
+   * 按用户决定：运行档位（显卡）与低显存预设已从界面删除，
+   * 显卡一律自动检测；加速策略只在这里保留一处。
+   */
+  function modelPanel() {
+    const box = el("div", "h3sd-model-panel");
+    box.append(el("strong", "", "模型与运行档位"));
+
+    // 红色横幅：必需组件一个都没扫到时出现（状态，不是说明）。
+    const banner = el("div", "h3sd-model-banner");
+    banner.hidden = true;
+    box.append(banner);
+
+    box.append(field("加速策略", select(ACCELERATIONS, state.globals.acceleration, (value) => {
+      state.globals.acceleration = value;
+      save();
+    }), {
+      hint: "自动检测并选用最合适的加速方式；显存吃紧时可以改成「禁止」。",
+    }));
+
+    // 一镜结束要不要卸载模型、清空显存。
+    // 批量生成时两种模式（FL2VA / REF2VA）的权重同时挂在显存里会 OOM，
+    // 所以这一项是防显存不足的开关，不是加速项。
+    box.append(field("每镜结束卸载模型", select(UNLOAD_BETWEEN_SHOTS, state.globals.unload_between_shots, (value) => {
+      state.globals.unload_between_shots = value;
+      save();
+    }), {
+      hint: "自动＝只有下一镜要换权重家族才卸载并清显存；每镜都卸载＝最稳也最慢；不卸载＝保持旧行为。",
+    }));
+
+    // 七个下拉：候选全部来自磁盘目录实扫。
+    const selectors = {};
+    const currentShot = shot();
+    // 家族专用的下拉（多参一套 / 其余四种模式一套）：项目里没有这一家族的镜头时，
+    // 它对任何镜头都不会被用到 → 置灰，免得用户以为改了有用。
+    const familyInUse = {
+      ref2va: (state.shots ?? []).some((item) => String(item?.mode ?? "") === "Ref2VA"),
+      fl2va: (state.shots ?? []).some((item) => String(item?.mode ?? "") !== "Ref2VA"),
+    };
+    for (const [key, label] of MODEL_COMPONENT_FIELDS) {
+      const isLora = key.startsWith("lora");
+      const family = key === "main_ref2va" || key === "lora_ref2va"
+        ? "ref2va"
+        : key === "main_fl2va" || key === "lora_fl2va"
+          ? "fl2va"
+          : "";
+      const dead = Boolean(family) && !familyInUse[family];
+      // 主模型与核心**没有**「自动」这一档：从没选过时会自动填入第一个匹配项。
+      // Turbo 权重保留「不挂」这一档，并且默认就是不挂。
+      const emptyLabel = isLora ? "不挂 Turbo 权重（按参数步数运行）" : "";
+      const picker = select(emptyLabel ? [["", emptyLabel]] : [], "", (value) => {
+        state.globals.model_files = { ...(state.globals.model_files ?? {}), [key]: value };
+        save();
+        renderInspector();
+        renderTrack();
+      });
+      selectors[key] = picker;
+      if (dead) {
+        picker.disabled = true;
+        picker.title = family === "ref2va"
+          ? "项目里没有多参镜头，这一份暂时用不上"
+          : "项目里没有文生/首帧/首尾帧/尾帧镜头，这一份暂时用不上";
+      }
+      const chosen = String(state.globals.model_files?.[key] ?? "");
+      const cap = isLora ? turboStepCap(chosen) : 0;
+      const requested = Number(state.globals.steps ?? 12);
+      box.append(field(label, picker, {
+        hint: () => {
+          if (dead) {
+            return family === "ref2va"
+              ? "项目里没有多参（Ref2VA）镜头：这一族的主模型与 Turbo 权重暂时用不上，切到多参镜头就会解禁。"
+              : "项目里没有文生/首帧/首尾帧/尾帧镜头：这一族的主模型与 Turbo 权重暂时用不上，切到别的镜头就会解禁。";
+          }
+          if (!isLora) {
+            return "候选来自本机模型目录的实扫结果；从没选过时自动填第一个匹配项（内核默认优先）。";
+          }
+          const weight = String(state.globals.model_files?.[key] ?? "");
+          const limit = turboStepCap(weight);
+          if (!limit) {
+            return "Turbo 权重按家族分两个下拉：多参（Ref2VA）一个，其余四种模式一个；默认不挂，按参数步数跑。";
+          }
+          return requested > limit
+            ? `Turbo 权重上限 ${limit} 步，当前参数 ${requested} 步，已按 ${limit} 步运行（不会报错）。`
+            : `Turbo 权重上限 ${limit} 步，当前参数 ${requested} 步，按参数跑。`;
+        },
+      }));
+    }
+
+    // Turbo 权重按家族分流之后，镜头只可能拿到自己家族的权重。
+    // 这里仍然做一次核对：万一有人手工把不兼容的权重塞进了另一个桶，
+    // 生成前就把话说清楚。
+    const planned = parseRunPlan(state);
+    const conflicts = planned
+      .map((index) => state.shots[index - 1])
+      .filter(Boolean)
+      .filter((item) => {
+        const weight = turboLoraForShot(state, item);
+        if (!weight) return false;
+        return !allowedModesForLora(weight).includes(item.mode);
+      });
+    if (conflicts.length) {
+      // 红色行内提示：错误与警告必须一眼看见，不改成悬浮。
+      const note = el("div", "h3sd-model-banner");
+      note.append(el("b", "", "Turbo 权重与模式不匹配"));
+      note.append(
+        document.createTextNode(
+          `：镜头 ${conflicts.map((item) => item.title).join("、")}。请换权重或改这些镜头的模式。`,
+        ),
+      );
+      box.append(note);
+    }
+
+    const list = el("ul", "h3sd-model-list");
+    box.append(list);
+    loadModelInfo(list, selectors, banner);
+    return box;
+  }
+
+  /**
+   * 用服务端实扫到的目录结果填充模型下拉。
+   *
+   * 下拉元素本身保留（change 监听器还在），只换 option。
+   *
+   * 两件事：
+   *   · **从没选过的组件自动填第一个匹配项**（recommended 优先，其次 compatible）；
+   *     Turbo 权重例外——默认不挂，保持「按参数步数跑」的语义。
+   *   · **必需组件一个候选都没有** → 下拉标红 + 面板顶部红色横幅。
+   *
+   * @param {object} selectors 下拉元素表
+   * @param {object} folders 服务端实扫结果
+   * @param {HTMLElement} banner 顶部红色横幅
+   */
+  function fillModelSelectors(selectors, folders, banner) {
+    const missing = [];
+    for (const [key, picker] of Object.entries(selectors)) {
+      const info = folders?.[key];
+      const candidates = info?.candidates ?? [];
+      const isLora = key.startsWith("lora");
+      const current = String(state.globals.model_files?.[key] ?? "");
+      const options = [];
+      if (isLora) options.push(["", "不挂 Turbo 权重（按参数步数运行）"]);
+      for (const candidate of candidates) {
+        // Turbo 下拉只列**本家族**的权重：两个家族的权重不通用，
+        // 混在一起会让多参镜挂上 fl2va 那份，后端按家族分流就会报「不支持多参模式」。
+        if (isLora && !candidate.compatible) continue;
+        options.push([candidate.name, candidate.label]);
+      }
+      picker.replaceChildren();
+      for (const [value, label] of options) {
+        const option = el("option");
+        option.value = String(value);
+        option.textContent = String(label);
+        picker.appendChild(option);
+      }
+      let chosen = current;
+      if (!chosen && !isLora) {
+        // 从没被用户选过：默认填「第一个匹配项」（内核默认 > 兼容 H3 组件 > 名称序）。
+        const first = candidates.find((candidate) => candidate.recommended || candidate.compatible);
+        if (first) {
+          chosen = first.name;
+          state.globals.model_files = { ...(state.globals.model_files ?? {}), [key]: chosen };
+          save();
+        }
+      }
+      if (chosen && !options.some(([value]) => value === chosen)) {
+        // 之前选的文件不在这个下拉里：要么已经不在目录里了，
+        // 要么它是**别家族**的 Turbo 权重（挂上也不生效）。如实标出来，不偷偷换别的权重。
+        const stillThere = candidates.some((candidate) => candidate.name === chosen);
+        const option = el("option");
+        option.value = chosen;
+        option.textContent = stillThere
+          ? `${chosen}（不属于本家族，不会生效）`
+          : `${chosen}（目录中已不存在）`;
+        picker.appendChild(option);
+      }
+      picker.value = chosen;
+      if (!isLora && !candidates.length) {
+        picker.classList.add("h3sd-model-missing");
+        missing.push(info?.label ?? key);
+      } else {
+        picker.classList.remove("h3sd-model-missing");
+      }
+    }
+    if (banner) {
+      banner.replaceChildren();
+      if (missing.length) {
+        banner.hidden = false;
+        banner.append(el("b", "", "未找到可用的模型文件"));
+        banner.append(
+          document.createTextNode(
+            `：${missing.join("、")}。请把模型文件放进 ComfyUI 的模型目录后重新打开工作台。`,
+          ),
+        );
+      } else {
+        banner.hidden = true;
+      }
+    }
+  }
+
+  /** 读取服务端报告的"这一趟会加载哪些模型文件"。 */
+  async function loadModelInfo(list, selectors, banner) {
+    const current = shot();
+    const mode = current?.mode ?? "Ref2VA";
+    const selection = state.globals.model_files ?? {};
+    try {
+      const params = new URLSearchParams({ route: "standard", mode });
+      for (const [key, value] of Object.entries(selection)) {
+        params.set(key, String(value ?? ""));
+      }
+      const response = await api.fetchApi(`/h3sd/model-info?${params.toString()}`);
+      const payload = await response.json();
+      if (selectors) fillModelSelectors(selectors, payload.folders, banner);
+      list.replaceChildren();
+      for (const file of payload.files ?? []) {
+        const item = el("li", file.exists ? "ok" : "missing");
+        const source = file.source ? `｜${file.source}` : "";
+        item.append(
+          el("b", "", file.filename),
+          el("span", "", file.exists ? `${file.size_gb} GB${source}` : "文件缺失"),
+        );
+        list.append(item);
+      }
+      if (payload.note) {
+        const item = el("li", "");
+        item.append(el("b", "", "说明"), el("span", "", "INT8 固定"));
+        list.append(item);
+      }
+    } catch (error) {
+      list.replaceChildren();
+      const item = el("li", "missing");
+      item.append(el("b", "", `模型信息读取失败：${error?.message ?? error}`), el("span", "", ""));
+      list.append(item);
+    }
+  }
+
+  function renderResults(container) {
+    const current = shot();
+    const head = el("div", "h3sd-results-head");
+    head.append(el("strong", "", "本镜成片"), el("small", "", "生成完成后可直接播放"));
+    container.replaceChildren(head);
+    const record = current?.last_output;
+    if (!record?.url) {
+      container.append(el("div", "h3sd-result-empty", "这个镜头还没有生成记录"));
+      return;
+    }
+    const card = el("article", "h3sd-result-card");
+    const video = el("video");
+    video.controls = true;
+    video.preload = "metadata";
+    video.src = record.url;
+    const meta = el("div", "h3sd-result-meta");
+    const name = el("span", "h3sd-result-name", record.filename ?? "");
+    name.title = record.path ?? "";
+    const download = el("a", "h3sd-result-download", "下载");
+    download.href = record.url;
+    download.download = record.filename ?? "成片.mp4";
+    download.addEventListener("pointerdown", (event) => event.stopPropagation());
+    meta.append(name, download);
+    card.append(video, meta);
+    container.append(card);
+  }
+
+  /* --------------------------- 底栏 --------------------------- */
+  const footer = el("footer", "h3sd-footer");
+  const footerInfo = el("div", "h3sd-footer-info");
+  const footerProgressStack = el("div", "h3sd-progress-stack");
+  const footerProgressShot = el("div");
+  const footerProgressAll = el("div");
+  footerProgressStack.append(footerProgressShot, footerProgressAll);
+  // 进度条后面：两条「已运行时间」（本镜 / 全部镜）。
+  const footerTimers = el("div", "h3sd-timers");
+  const timerShotRow = el("span");
+  const timerAllRow = el("span");
+  timerShotValue = el("i", "", "00:00");
+  timerAllValue = el("i", "", "00:00");
+  timerShotRow.append(el("b", "", "本镜"), timerShotValue);
+  timerAllRow.append(el("b", "", "全部"), timerAllValue);
+  footerTimers.append(timerShotRow, timerAllRow);
+  /** 计时器句柄：只在运行态存在，离开活跃态就清掉。 */
+  let timerHandle = null;
+
+  /**
+   * 本次要生成哪几镜、各自多少步。
+   *
+   * 「所有分镜的总进度」按这些步数加权：一镜 4 步、另一镜 12 步时，
+   * 总进度不会因为镜头数少就冲到 100%。
+   */
+  function buildRunPlan() {
+    const indices = parseRunPlan(state);
+    // 字段名必须是 steps：进度统计按「每一镜各跑多少步」加权，
+    // 读不到这个字段就会退化成固定百分比（总进度会一直卡在起步值）。
+    return {
+      steps: indices.map((index) => ({
+        index,
+        steps: effectiveSteps(state, state.shots[index - 1]),
+      })),
+    };
+  }
+
+  /**
+   * 模型自检：必需组件缺失或文件不在磁盘。
+   *
+   * 没选过的组件按面板那套规则补上「第一个匹配项」；
+   * 补不上（目录里一个候选都没有）才算真的缺。
+   *
+   * @param {Array} targets 本次要生成的镜头
+   * @returns {Promise<string[]>} 缺失项清单（空＝没问题）
+   */
+  async function checkRequiredModels(targets) {
+    const missing = [];
+    const mode = targets?.[0]?.mode ?? state.globals.mode ?? "Ref2VA";
+    const selection = { ...(state.globals.model_files ?? {}) };
+    let payload = null;
+    try {
+      const params = new URLSearchParams({ route: "standard", mode });
+      for (const [key, value] of Object.entries(selection)) {
+        params.set(key, String(value ?? ""));
+      }
+      const response = await api.fetchApi(`/h3sd/model-info?${params.toString()}`);
+      payload = await response.json();
+      if (!response.ok || !payload) return [];
+    } catch {
+      // 读不到模型信息就不拦：服务端临时不可用不该把用户挡在门外。
+      return [];
+    }
+    for (const file of payload.files ?? []) {
+      if (file.exists) continue;
+      missing.push(`${file.role}：文件不在磁盘上（${file.filename}）`);
+    }
+    const folders = payload.folders ?? {};
+    for (const [key, label] of MODEL_COMPONENT_FIELDS) {
+      if (key.startsWith("lora")) continue;
+      if (String(selection[key] ?? "").trim()) continue;
+      const candidates = folders?.[key]?.candidates ?? [];
+      const first = candidates.find((item) => item.recommended || item.compatible);
+      if (!first) {
+        missing.push(`${label}：没找到可用的模型文件`);
+        continue;
+      }
+      state.globals.model_files = { ...(state.globals.model_files ?? {}), [key]: first.name };
+      selection[key] = first.name;
+      save();
+    }
+    return missing;
+  }
+
+  /**
+   * 把模型面板滚到眼前（自检拦停时的「去模型面板」）。
+   */
+  function focusModelPanel() {
+    const panel = inspectorBody.querySelector(".h3sd-model-panel");
+    if (!panel) return;
+    panel.scrollIntoView({ block: "start", behavior: "smooth" });
+    panel.classList.add("h3sd-model-flash");
+    window.setTimeout(() => panel.classList.remove("h3sd-model-flash"), 1800);
+  }
+
+  /**
+   * 生成前自检：把"参考素材不会生效""模型路线与模式冲突"这类问题
+   * 在排队之前就摆到用户面前，并给出一步就能修好的按钮。
+   */
+  async function preflight() {
+    const plan = parseRunPlan(state);
+    const targets = plan.map((index) => state.shots[index - 1]).filter(Boolean);
+
+    // 模型自检先做：模型没配好，跑起来也是白跑。
+    const missingModels = await checkRequiredModels(targets);
+    if (missingModels.length) {
+      const confirmed = await confirmDialog({
+        title: "模型文件不完整",
+        message: [
+          "这次生成要用到的模型文件有问题：",
+          ...missingModels.map((item) => `· ${item}`),
+          "",
+          "请在模型面板里选好这些文件（或把文件补进 ComfyUI 的模型目录）再生成。",
+        ].join("\n"),
+        confirmText: "去模型面板",
+        cancelText: "返回",
+        danger: true,
+      });
+      if (confirmed) focusModelPanel();
+      return false;
+    }
+
+    const missingReferences = targets.filter(
+      (item) => item.mode === "Ref2VA" && countEnabledReferences(item) === 0,
+    );
+    if (missingReferences.length) {
+      const names = missingReferences.map((item) => item.title).join("、");
+      const confirmed = await confirmDialog({
+        title: "多参模式缺少参考素材",
+        message: `${names} 是多参模式，但没有任何已启用的参考素材。\n多参模式没有参考素材就没有意义。\n\n是否把这些镜头改成「文生」模式？`,
+        confirmText: "改成文生",
+      });
+      if (!confirmed) return false;
+      for (const item of missingReferences) item.mode = "T2VA";
+    }
+
+    const ignoredReferences = targets.filter(
+      (item) => item.mode !== "Ref2VA" && countEnabledReferences(item) > 0,
+    );
+    if (ignoredReferences.length) {
+      const names = ignoredReferences.map((item) => item.title).join("、");
+      const confirmed = await confirmDialog({
+        title: "参考素材不会生效",
+        message: `${names} 不是多参模式，已启用的参考素材不会送进 H3，成片会和素材无关。\n\n是否把这些镜头切成「多参」？`,
+        confirmText: "切到多参",
+      });
+      if (!confirmed) return false;
+      for (const item of ignoredReferences) item.mode = "Ref2VA";
+    }
+
+    // Turbo 权重按家族分流：镜头只拿自己家族的权重，正常不会冲突。
+    // 仍然核对一次，防止有人手工把不兼容的权重塞进了另一个桶。
+    const conflicts = targets.filter((item) => {
+      const weight = turboLoraForShot(state, item);
+      if (!weight) return false;
+      return !allowedModesForLora(weight).includes(item.mode);
+    });
+    if (conflicts.length) {
+      const names = conflicts.map((item) => item.title).join("、");
+      const confirmed = await confirmDialog({
+        title: "Turbo 权重与镜头模式冲突",
+        message: `镜头 ${names} 的 Turbo 权重与它们的模式不匹配。\n\n是否清空这两个 Turbo 权重下拉，改为按参数步数运行？`,
+        confirmText: "清空 Turbo 权重",
+      });
+      if (!confirmed) return false;
+      state.globals.model_files = {
+        ...(state.globals.model_files ?? {}),
+        lora_ref2va: "",
+        lora_fl2va: "",
+      };
+    }
+
+    renderEditor();
+    renderAssets();
+    renderInspector();
+    renderTrack();
+    save();
+    return true;
+  }
+
+  /**
+   * 停止这一轮生成。
+   *
+   * ComfyUI 0.44 的两个接口要一起用：
+   * - ``api.interrupt(prompt_id)`` → ``POST /interrupt {prompt_id}``：
+   *   **只对正在运行的 prompt 生效**（服务端在队列里找不到它就跳过）；
+   * - ``api.deleteItem("queue", prompt_id)`` → ``POST /queue {delete:[id]}``：
+   *   把**还在排队**的 prompt 摘掉。
+   *
+   * 提交中（还没拿到 prompt_id）时先记一个 stopRequested，
+   * 等 prompt_id 一认领就立刻中断。
+   */
+  let stopRequested = false;
+  let stopFallbackTimer = null;
+  const stopRun = async () => {
+    const promptId = String(runtime.promptId || "");
+    updateRuntime(runtime, { phase: "stopping", label: "正在停止生成…" });
+    if (!promptId) {
+      // 还没提交成功：等 prompt_id 到了再中断。
+      stopRequested = true;
+      return;
+    }
+    try {
+      if (typeof api.deleteItem === "function") {
+        await api.deleteItem("queue", promptId);
+      }
+      if (typeof api.interrupt === "function") {
+        await api.interrupt(promptId);
+      }
+    } catch (error) {
+      // 中断请求失败不抛给用户：3 秒兜底会把它收成「已停止」。
+      console.warn("[H3SD] 中断生成失败", error);
+    }
+    // 兜底：3 秒内没等到服务端的确认（execution_interrupted / execution_success），
+    // 就自己收口，免得按钮一直停在「停止中…」。
+    window.clearTimeout(stopFallbackTimer);
+    stopFallbackTimer = window.setTimeout(() => {
+      if (runtime.phase === "stopping") {
+        updateRuntime(runtime, { phase: "stopped", label: "生成已停止", percent: 0, promptId: "" });
+      }
+    }, 3000);
+  };
+
+  runButton = button("h3sd-run", "开始生成", async () => {
+    // 运行中＝点一下就停。
+    if (runtimeIsActive(runtime)) {
+      await stopRun();
+      return;
+    }
+    // 未命名项目（待命名项目）不能生成：成片要落进 output/H3ShotDirector/<项目名>/，
+    // 没有项目名就没有归属。
+    if (!projectIsNamed(state)) {
+      await alertDialog({
+        title: "项目未命名",
+        message: "当前是「待命名项目」。\n请先在左上角给这个项目起个名字，再开始生成。",
+      });
+      return;
+    }
+    const plan = parseRunPlan(state);
+    // 前端先判一次冲突：有冲突直接拦下，不发请求。
+    const blocking = continuityConflicts(state).filter((item) => plan.includes(item.index));
+    if (blocking.length) {
+      await alertDialog({
+        title: "有冲突还没改",
+        message: blocking
+          .map((item) => `镜头 ${item.index}：镜头模式「${modeLabel(item.mode)}」与 生效衔接方式「${item.continuity}」不兼容`)
+          .join("\n")
+          + "\n\n请在中栏改掉其中一项后再生成。",
+      });
+      return;
+    }
+    if (!plan.length) {
+      await alertDialog({ title: "没有可生成的镜头", message: "请至少勾选一个要生成的镜头。" });
+      return;
+    }
+    if (!(await preflight())) return;
+    lastQueuedPromptId = "";
+    stopRequested = false;
+    updateRuntime(runtime, {
+      phase: "submitting",
+      promptId: "",
+      percent: 0,
+      shotPercent: 0,
+      stage: "queue",
+      stagePercent: 0,
+      completedShots: {},
+      shotIndex: 0,
+      label: "正在提交到原生队列",
+      startedAt: new Date().toISOString(),
+      startedAtMs: Date.now(),
+      shotStartedAtMs: 0,
+      plan: buildRunPlan(),
+    });
+    save();
+    try {
+      const accepted = await app.queuePrompt();
+      if (accepted === false) {
+        updateRuntime(runtime, { phase: "failed", label: "未进入队列，请查看节点错误", percent: 0, promptId: "" });
+        return;
+      }
+      // 提交成功就立刻认领这一轮的 prompt_id：
+      // 之后所有事件都按它严格归属，别轮的收尾事件不会再把状态带偏。
+      if (lastQueuedPromptId) updateRuntime(runtime, { promptId: lastQueuedPromptId });
+      // 提交过程中用户点了「停止生成」：prompt_id 一到手就中断它。
+      if (stopRequested && lastQueuedPromptId) {
+        stopRequested = false;
+        try {
+          if (typeof api.deleteItem === "function") {
+            await api.deleteItem("queue", lastQueuedPromptId);
+          }
+          if (typeof api.interrupt === "function") {
+            await api.interrupt(lastQueuedPromptId);
+          }
+        } catch (error) {
+          console.warn("[H3SD] 中断生成失败", error);
+        }
+        updateRuntime(runtime, { phase: "stopped", label: "生成已停止", percent: 0, promptId: "" });
+        return;
+      }
+      if (runtime.phase === "submitting") {
+        updateRuntime(runtime, { phase: "queued", label: "已进入队列，等待执行", percent: 0, stage: "queue", stagePercent: 0 });
+      }
+    } catch (error) {
+      updateRuntime(runtime, { phase: "failed", label: "任务提交失败", percent: 0, promptId: "" });
+      await alertDialog({ title: "任务提交失败", message: `任务提交失败：${error?.message ?? error}` });
+    }
+  });
+  const syncRuntime = (current) => {
+    // 两条进度：①本镜（当前正在生成的那一镜，按链路阶段）②所有分镜的总进度（按完成镜数）。
+    const stage = SHOT_STAGES[current.stage] ?? SHOT_STAGES.queue;
+    const shotNumber = current.shotIndex ? String(current.shotIndex).padStart(2, "0") : "--";
+    const running = runtimeIsActive(current);
+    // 标签只写阶段名，百分比由进度条右端那一格单独显示（不再重复两遍）。
+    // **空闲时不显示「正在排队」**：那一行只在真正排队时才有意义，
+    // 没在跑的时候显示「待命」，否则永远像卡在队列里（用户反馈的第三条）。
+    const stageText = !running ? "待命" : stage.label;
+    renderProgressBar(
+      footerProgressShot,
+      `镜头 ${shotNumber} · ${stageText}`,
+      Number(current.stagePercent || current.shotPercent || 0),
+      running,
+    );
+    // 总进度：完成数只统计**本次计划内**的镜头。
+    // 之前直接数 completedShots 的键，而那个字典会累积上一轮的镜号，
+    // 于是「只有 1 镜」时会显示成「全部 1 镜 · 2/1」（用户反馈的第三条）。
+    const plannedList = parseRunPlan(state);
+    const planned = plannedList.length;
+    const completed = current.completedShots ?? {};
+    // 「待命」＝这一轮还没跑过：此时 completedShots 里是**上一轮**留下的，
+    // 拿它当本轮进度就会凭空显示成「1/1」。跑过一轮之后（phase 不是 idle）
+    // 才让这个计数留下来。
+    const done = current.phase === "idle"
+      ? 0
+      : plannedList.filter((index) => completed[index]).length;
+    renderProgressBar(
+      footerProgressAll,
+      `全部 ${planned} 镜 · ${done}/${planned}`,
+      Number(current.percent || 0),
+      running,
+    );
+    // 运行中＝按钮变成「停止生成」（红色、可点）；空闲＝「开始生成」（黄色）。
+    const active = running;
+    runButton.classList.toggle("stop", active);
+    // 冲突时不允许开始生成（前端这一道；后端 resolve_control_desk_plan 还有一道）。
+    const blocking = continuityConflicts(state).filter((item) =>
+      parseRunPlan(state).includes(item.index));
+    runButton.disabled = current.phase === "stopping" || blocking.length > 0;
+    runButton.title = active
+      ? `${current.label || "正在生成"}｜点一下可以停止这一轮`
+      : blocking.length > 0
+        ? `有 ${blocking.length} 处镜头模式与衔接方式冲突，请先改掉再生成`
+        : "按当前参数生成选中的镜头";
+    runButton.textContent = active
+      ? current.phase === "stopping"
+        ? "停止中…"
+        : "停止生成"
+      : ["done", "failed", "stopped"].includes(current.phase)
+        ? "再次生成"
+        : "开始生成";
+    renderTimers(current);
+    // 计时器只在运行态存在：离开活跃态就停掉，别让定时器一直跑。
+    if (active && !timerHandle) {
+      timerHandle = window.setInterval(() => renderTimers(runtime), 500);
+    } else if (!active && timerHandle) {
+      window.clearInterval(timerHandle);
+      timerHandle = null;
+    }
+  };
+  removeRuntimeListener = subscribeRuntime(runtime, syncRuntime);
+  syncRuntime(runtime);
+
+  const plan = parseRunPlan(state);
+  footerPlanCount = el("b", "", String(plan.length));
+  footerPlanTotal = el("b", "", String(state.shots.length));
+  const planText = el("span", "");
+  planText.append("本次生成 ", footerPlanCount, " / ", footerPlanTotal, " 个镜头");
+  footerInfo.append(planText, el("span", "", "输出：视频 / 画面 / 声音 / 报告"));
+  footer.append(footerInfo, footerProgressStack, footerTimers, runButton);
+
+  /**
+   * 把「本次生成几个镜头」同步到所有会显示它的地方。
+   *
+   * 以前底栏的这个数字只在打开工作台时算一次：勾选多个镜头后再看右下角，
+   * 仍然写着 1 个镜头（用户实测反馈第 10 条）。
+   */
+  function updatePlanSummary() {
+    const planned = parseRunPlan(state);
+    if (footerPlanCount) footerPlanCount.textContent = String(planned.length);
+    if (footerPlanTotal) footerPlanTotal.textContent = String(state.shots.length);
+    trackNote.textContent = `共 ${state.shots.length} 镜｜本次生成 ${planned.length} 镜`;
+    if (meterNote) {
+      const current = shot();
+      const effective = current?.production?.duration_seconds ?? state.globals.duration_seconds;
+      meterNote.textContent = `${current ? modeLabel(current.mode) : ""}｜${state.globals.aspect_ratio}｜${effectiveStepsLabel(state, current)}｜本次生成 ${planned.length} 个镜头`;
+    }
+  }
+
+  /* --------------------------- 组装 --------------------------- */
+  const stage = el("section", "h3sd-stage");
+  stage.append(assetsPanel, editor, inspector);
+  page.append(topbar, track, stage, footer);
+  page.addEventListener("pointerdown", (event) => event.stopPropagation());
+  document.body.appendChild(page);
+  page.focus();
+
+  renderTrack();
+  renderEditor();
+  renderAssets();
+  renderInspector();
+
+  node.__h3sdShotDeskRenderResults = () => {
+    const current = shot();
+    if (current) renderResults(inspectorBody.querySelector(".h3sd-results"));
+  };
+}
+
+/* ------------------------------------------------------------------------ */
+/* 节点挂载                                                                  */
+/* ------------------------------------------------------------------------ */
+function collectOutputVideos(message) {
+  const roots = [message, message?.output, message?.ui];
+  for (const root of roots) {
+    // h3sd_videos：后端把成片信息换了个键传出来（画布才不会渲染循环播放的预览）。
+    const list = root?.video || root?.videos || root?.images || root?.h3sd_videos;
+    if (!Array.isArray(list)) continue;
+    const items = list
+      .map((item) => ({
+        filename: String(item?.filename || item?.name || ""),
+        subfolder: String(item?.subfolder || "").replaceAll("\\", "/"),
+        type: String(item?.type || "output"),
+      }))
+      .filter((item) => item.filename && /\.(?:mp4|webm|mov|mkv)$/i.test(item.filename));
+    if (items.length) return items;
+  }
+  return [];
+}
+
+/**
+ * 从展开子图的节点 id 里解析镜号。
+ *
+ * 我们建图时把每个镜头的节点都命名为 ``shot3_generator`` 这种形式
+ * （见 ``control_desk_graph.py``），ComfyUI 展开后仍保留这个 id，
+ * 所以 ``executed`` / ``progress_state`` 事件里都能直接看出是第几镜。
+ */
+function shotIndexFromNodeId(nodeId) {
+  const match = /shot(\d+)_/i.exec(String(nodeId || ""));
+  return match ? Number(match[1]) : 0;
+}
+
+/** 从成片文件名里解析镜号：``..._SH0003_5.0s_4step_00002_.mp4`` → 3。 */
+function shotIndexFromFilename(filename) {
+  const match = /SH(\d+)/i.exec(String(filename || ""));
+  return match ? Number(match[1]) : 0;
+}
+
+/**
+ * 成片记录的时间戳（毫秒）。
+ *
+ * 服务端给的 ``timestamp`` 是秒；ISO 字符串按 UTC 解析；
+ * 两者都取不到时按「刚刚」算——事件回填的记录一定是这一轮刚出的。
+ */
+function outputStamp(token) {
+  const value = Number(token);
+  if (Number.isFinite(value) && value > 0) return value < 1e11 ? value * 1000 : value;
+  const parsed = Date.parse(String(token || ""));
+  if (Number.isFinite(parsed)) return parsed;
+  return Date.now();
+}
+
+/**
+ * 清掉各镜的成片记录。
+ *
+ * 切换项目时必须清：上一部片子的 ``last_output`` 还挂在镜头上，
+ * 面板上就会继续显示别的项目的成片（用户实测反馈第 3 条）。
+ *
+ * @param {object} state 总控台状态
+ * @returns {number} 清掉了几条成片记录
+ */
+function clearShotOutputs(state) {
+  let cleared = 0;
+  for (const shot of state?.shots ?? []) {
+    if (shot.last_output) {
+      shot.last_output = null;
+      cleared += 1;
+    }
+    // 成片完成会把状态置成 done；清掉记录后要还原成待生成。
+    if (shot.status === "done") shot.status = "pending";
+  }
+  return cleared;
+}
+
+/**
+ * 把一条成片信息写进对应分镜的「本镜成片」记录。
+ *
+ * 以前这里写的是**当前聚焦镜**，多镜批量时每条记录都互相覆盖，
+ * 于是面板上常常停着第一次生成的那部片子。现在按镜号写，谁的片子归谁。
+ *
+ * 另外还按时间戳排了序：服务端默认按时间**倒序**返回记录，
+ * 顺序没理顺的话，最早那条会最后写进去，界面就停在第一次生成的影片上；
+ * 所以旧记录一律不许盖掉新记录。
+ *
+ * 最后还按**项目**归属做一道保险：别的项目的成片记录一律拒收，
+ * 免得切项目时旧项目的片子盖到新项目头上。
+ *
+ * @param {object} state  总控台状态
+ * @param {object} item   成片信息（filename / subfolder / type / project）
+ * @param {number} shotIndex 镜号（0＝解析不出来）
+ * @param {string} token 缓存破坏标记（同一份记录重复拉取时不会变）
+ * @returns {boolean} 是否真的改了记录
+ */
+function applyOutputRecord(state, item, shotIndex, token = "") {
+  const index = Number(shotIndex) || 0;
+  if (!index) return false;
+  const target = state?.shots?.[index - 1];
+  if (!target) return false;
+  const currentProject = String(state?.project?.name ?? "");
+  const recordProject = String(item?.project ?? "").trim();
+  // 当前项目未命名时，任何成片记录都没有归属，一律不收
+  // （否则别的项目的片子会挂到这个镜头上）。
+  if (!currentProject) return false;
+  if (recordProject && currentProject && recordProject !== currentProject) return false;
+  const filename = String(item?.filename || "");
+  if (!filename) return false;
+  const url = outputViewUrl({ filename, subfolder: item?.subfolder, type: item?.type });
+  if (!url) return false;
+  const stamp = outputStamp(token);
+  if (target.last_output?.stamped && stamp < Number(target.last_output.stamped)) return false;
+  const next = {
+    filename,
+    path: item?.subfolder ? `${item.subfolder}/${filename}` : filename,
+    subfolder: String(item?.subfolder || ""),
+    type: String(item?.type || "output"),
+    url: token ? `${url}${url.includes("?") ? "&" : "?"}t=${encodeURIComponent(token)}` : url,
+    at: new Date().toISOString(),
+    stamped: stamp,
+    project: currentProject,
+  };
+  if (target.last_output?.filename === next.filename && target.last_output?.url === next.url) return false;
+  target.last_output = next;
+  target.status = "done";
+  return true;
+}
+
+function attachControlDesk(node) {
+  const widget = node.widgets?.find((item) => item.name === "ui_state");
+  const state = mergeState(widget?.value);
+  if (widget) {
+    widget.computeSize = () => [0, -4];
+    widget.hidden = true;
+  }
+  let launcher = null;
+  let launcherWidget = null;
+  let entry = null;
+  let sizeFrame = 0;
+  function enforceSize() {
+    // 只在确实不一致时改尺寸，并合并到下一帧：
+    // setSize 会触发 onResize → 再 setSize，来回改尺寸本身就是一种抖动。
+    if (sizeFrame) return;
+    sizeFrame = window.requestAnimationFrame(() => {
+      sizeFrame = 0;
+      const width = Number(node.size?.[0] || 0);
+      const height = Number(node.size?.[1] || 0);
+      // 尺寸是锁死的：拖了也拉回锁定值，免得卡片被节点裁切或戳出边框。
+      if (Math.abs(width - ENTRY_SIZE[0]) > 1 || Math.abs(height - ENTRY_SIZE[1]) > 1) {
+        node.setSize?.(ENTRY_SIZE);
+      }
+      // 卡片宽度也重新写死：任何一次测量都不许把它带偏。
+      lockCardSize();
+    });
+  };
+
+  /**
+   * 把卡片的像素宽高写死。
+   *
+   * 盒子宽度 = 节点宽度 - 两侧留白（ComfyUI 的 widget margin），
+   * 卡片必须与它严格一致：盒子按卡片量、卡片按盒子撑会形成反馈环。
+   */
+  function lockCardSize() {
+    if (!launcher) return;
+    const margin = Number(launcherWidget?.margin ?? ENTRY_WIDGET_MARGIN) || 0;
+    const width = `${ENTRY_SIZE[0] - margin * 2}px`;
+    const height = `${ENTRY_HEIGHT}px`;
+    if (launcher.style.width !== width) launcher.style.width = width;
+    if (launcher.style.height !== height) launcher.style.height = height;
+  }
+  const clearNativePreview = () => {
+    node.hideOutputImages = true;
+    node.imgs = null;
+    node.animatedImages = null;
+    node.preview = null;
+  };
+  // 入口卡只建一次，之后只就地更新内容。
+  // 以前每次刷新都 replaceWith，节点下方那块视频预览会被反复拆装，
+  // 缩略图就会不停抖动（用户实测反馈第 4 条）。
+  const refreshEntry = () => {
+    entry?.update(state);
+    enforceSize();
+  };
+
+  /**
+   * ComfyUI 每执行完一个导出节点就发一次 executed。
+   *
+   * 展开子图的节点 id 形如 ``<前缀>.shot3_quality_master_exporter``，
+   * 从里面就能直接读出镜号：**谁出的片就记到谁头上**，
+   * 不再像以前那样一律写到「当前聚焦镜」，多镜批量时互相覆盖。
+   */
+  const onExecutedEvent = (event) => {
+    const detail = event?.detail ?? {};
+    const displayId = String(detail.display_node || "");
+    if (displayId && displayId !== String(node.id)) return;
+    const shotIndex = shotIndexFromNodeId(detail.node);
+    if (!shotIndex) return;
+    const generated = collectOutputVideos(detail.output);
+    if (!generated.length) return;
+    // 出片＝这一镜走完了链路（落盘阶段），总进度跟着动。
+    markShotCompleted(node, shotIndex);
+    if (applyOutputRecord(state, generated[0], shotIndex)) {
+      setWidget(node, state);
+      node.__h3sdShotDeskRenderResults?.();
+      refreshEntry();
+      if (node._h3sdShotDeskLed) node._h3sdShotDeskLed.textContent = "成片可播放";
+    }
+  };
+  api.addEventListener("executed", onExecutedEvent);
+
+  /**
+   * 向服务端要「这一轮真正落盘了哪些成片」，按镜号回填。
+   *
+   * 这是「本镜成片」最可靠的来源：缓存命中时 ComfyUI 不会发 executed，
+   * 多镜批量时 executed 又会互相覆盖，而服务端自己的账本不会。
+   */
+  const pullOutputRecords = async (since, project = "") => {
+    try {
+      const query = new URLSearchParams();
+      if (since) query.set("since", String(since));
+      if (project) query.set("project", String(project));
+      const response = await api.fetchApi(`/h3sd/outputs/recent?${query.toString()}`);
+      const payload = await response.json();
+      if (!response.ok || payload?.ok === false) return false;
+      let touched = false;
+      // 服务端按时间倒序返回，这里按时间正序回填：最后写进去的才是最新的一条。
+      const records = [...(payload.records ?? [])].sort(
+        (a, b) => outputStamp(a?.timestamp ?? a?.at) - outputStamp(b?.timestamp ?? b?.at),
+      );
+      for (const record of records) {
+        const index = Number(record.shot_index) || shotIndexFromFilename(record.filename);
+        const applied = applyOutputRecord(
+          state,
+          {
+            filename: record.filename,
+            subfolder: record.subfolder,
+            type: record.type,
+            // 服务端已按项目过滤，这里再透传一次，双保险。
+            project: record.project ?? "",
+          },
+          index,
+          String(record.timestamp ?? record.at ?? ""),
+        );
+        if (applied) touched = true;
+      markShotCompleted(node, index);
+      }
+      if (touched) {
+        setWidget(node, state);
+        node.__h3sdShotDeskRenderResults?.();
+        refreshEntry();
+      }
+      return touched;
+    } catch (error) {
+      return false;
+    }
+  };
+  // 工作台在 attachControlDesk 之外（openWorkbench），切项目时要用它重拉账本，
+  // 所以挂到节点上供那边调用。
+  node.__h3sdPullOutputRecords = pullOutputRecords;
+
+  entry = createEntry(node, state, () => openWorkbench(node, state, refreshEntry));
+  launcher = entry.root;
+  launcherWidget = node.addDOMWidget?.("h3sd_control_desk", "control_desk", launcher, { serialize: false, hideOnZoom: false });
+  if (launcherWidget) {
+    // 盒子要比卡片高一截：前端给 DOM widget 的盒子比 computeSize 少一段留白，
+    // 盒子不够高，卡片底部就会溢出到节点边框外面（用户反馈：卡片戳出节点）。
+    // 节点尺寸是锁死的，盒子宽度直接按锁定值算。
+    launcherWidget.computeSize = () => [ENTRY_SIZE[0] - 24, ENTRY_HEIGHT + ENTRY_WIDGET_INSET];
+  }
+  // 卡片尺寸按真实留白写死（先按默认值写一遍，挂上 widget 后再校准）。
+  lockCardSize();
+  // 节点本身也不许被拖角改大小：这是「锁死大小」的第一道闸。
+  node.resizable = false;
+  // 第二道闸：无论前端怎么算节点尺寸，算出来永远是锁定值。
+  const originalComputeSize = node.computeSize?.bind(node);
+  node.computeSize = (out) => {
+    originalComputeSize?.(out);
+    const locked = [ENTRY_SIZE[0], ENTRY_SIZE[1]];
+    // 有人把结果写进传入的数组时也要同步写回去。
+    if (Array.isArray(out)) {
+      out[0] = locked[0];
+      out[1] = locked[1];
+    }
+    return locked;
+  };
+  installRuntimeTracking(node, refreshEntry, (runtime) => {
+    pullOutputRecords(runtime?.startedAt || "", String(state.project?.name || ""));
+  });
+  // 先按当前项目把「本镜成片」对齐到服务端账本：
+  // 面板要显示的是这个项目里最近落盘的那部片子，而不是上一次的残留（用户反馈第 1 条）。
+  pullOutputRecords("", String(state.project?.name || ""));
+  clearNativePreview();
+  refreshEntry();
+
+  const oldExecuted = node.onExecuted;
+  node.onExecuted = function (message) {
+    const result = oldExecuted?.apply(this, arguments);
+    const generated = collectOutputVideos(message);
+    if (generated.length) {
+      // 事件里拿不到节点 id 时，从文件名里的 SH0003 解析镜号；解析不出才回退到聚焦镜。
+      const index = shotIndexFromFilename(generated[0].filename)
+        || Math.min(Math.max(1, Number(state.ui.focus_index) || 1), state.shots.length);
+      markShotCompleted(node, index);
+      if (applyOutputRecord(state, generated[0], index)) {
+        setWidget(node, state);
+        node.__h3sdShotDeskRenderResults?.();
+        refreshEntry();
+        if (node._h3sdShotDeskLed) node._h3sdShotDeskLed.textContent = "成片可播放";
+      }
+    }
+    clearNativePreview();
+    window.setTimeout(clearNativePreview, 0);
+    window.setTimeout(clearNativePreview, 200);
+    window.setTimeout(refreshEntry, 220);
+    return result;
+  };
+
+  const oldRemoved = node.onRemoved;
+  node.onRemoved = function () {
+    api.removeEventListener("executed", onExecutedEvent);
+    return oldRemoved?.apply(this, arguments);
+  };
+
+  const oldResize = node.onResize;
+  node.onResize = function () {
+    const result = oldResize?.apply(this, arguments);
+    window.setTimeout(enforceSize, 0);
+    return result;
+  };
+  node.onDblClick = function () {
+    openWorkbench(node, state, refreshEntry);
+    return true;
+  };
+}
+
+injectDeskStyles();
+installPromptIdProbe();
+// 品牌元信息（目录名、版本号）启动时取一次：取不到就用兜底常量，界面不会崩。
+loadProductMeta();
+app.registerExtension({
+  name: "H3-ShotDirector",
+  async beforeRegisterNodeDef(nodeType, nodeData) {
+    // 新节点与改名前的 legacy 别名节点都要挂上入口卡。
+    if (nodeData?.name !== TARGET_NODE && !LEGACY_TARGET_NODES.includes(nodeData?.name)) return;
+    const previous = nodeType.prototype.onNodeCreated;
+    nodeType.prototype.onNodeCreated = function () {
+      const result = previous?.apply(this, arguments);
+      window.setTimeout(() => attachControlDesk(this), 0);
+      return result;
+    };
+  },
+});
