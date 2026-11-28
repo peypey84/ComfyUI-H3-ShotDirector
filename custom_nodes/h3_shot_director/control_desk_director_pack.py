@@ -596,6 +596,50 @@ def _export_visible_text(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
     return items
 
 
+def _export_inline_blocks(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """导出内联块参数（台词块／画面文字块）。
+
+    块的**正文**在 `prompt_rows` 里（带定界符，原样带走）；这里只带参数：
+    说话人、声线、音色来源、时间……
+
+    说话人导出成**主体名**（不是 `<Subject N>`）—— 编号是逐镜算的，
+    主体名才稳定（导入端按名字认回本机主体）。
+    """
+
+    raw = shot.get("inline_blocks")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        block_id = str(entry.get("id") or "").strip()
+        if not block_id:
+            continue
+        start = _seconds(entry.get("start"))
+        end = _seconds(entry.get("end"))
+        items.append(
+            {
+                "id": block_id,
+                "kind": str(entry.get("kind") or "dialogue"),
+                "speaker": str(entry.get("speaker") or ""),
+                "speaker_name": str(entry.get("speaker_name") or ""),
+                "kind_line": str(entry.get("kind_line") or "dialogue"),
+                "language": str(entry.get("language") or "Auto"),
+                "voice": str(entry.get("voice") or ""),
+                "emotion": str(entry.get("emotion") or ""),
+                "accent": str(entry.get("accent") or ""),
+                "timbre_audio": str(entry.get("timbre_audio") or ""),
+                "lip_sync": str(entry.get("lip_sync") or ""),
+                "continuity": str(entry.get("continuity") or ""),
+                "start": None if start is None else round(start, 3),
+                "end": None if end is None else round(end, 3),
+                "context": str(entry.get("context") or ""),
+            }
+        )
+    return items
+
+
 def _export_visual_markers(shot: Mapping[str, Any]) -> dict[str, str]:
     """导出「视觉保留四档」覆盖。
 
@@ -842,6 +886,98 @@ def _import_visible_text(
     return items
 
 
+def _import_inline_blocks(
+    group: Mapping[str, Any],
+    shot: Mapping[str, Any],
+    index: int,
+    duration: float,
+    report: dict[str, Any],
+    pool: Any = (),
+) -> list[dict[str, Any]]:
+    """从导演包读回内联块参数。
+
+    块的**正文**在 `prompt_rows` 里（带定界符，原样带走）；这里只带参数。
+
+    * 说话人绑的主体按**主体名**认回本镜主体（认不到就降级 + 报告一条）；
+    * 音色来源存的是**参考声音的别名**：本机没有同名素材就清空（报告一条），
+      不阻断导入 —— 音色只是锦上添花，认不回来就退回人工描述的音色；
+    * 时间只是参考（块在正文里的位置才是真的）：越界夹回本镜时长，不报错。
+    """
+
+    raw = group.get("inline_blocks")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    local_names: dict[str, str] = {}
+    for subject in shot.get("subjects") or []:
+        if not isinstance(subject, Mapping):
+            continue
+        name = str(subject.get("name") or "").strip()
+        key = alias_key(name)
+        if name and key and key not in local_names:
+            local_names[key] = name
+    audio_aliases = {
+        alias_key(str(entry.get("alias") or ""))
+        for entry in (pool or ())
+        if isinstance(entry, Mapping) and str(entry.get("kind") or "") == "audio"
+    }
+
+    def clamp(value: Any) -> float:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return 0.0
+        return min(max(number, 0.0), max(0.0, float(duration)))
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        block_id = str(entry.get("id") or "").strip()
+        if not block_id or block_id in seen:
+            continue
+        seen.add(block_id)
+        subject_name = str(entry.get("speaker") or "").strip()
+        bound = ""
+        if subject_name:
+            matched = local_names.get(alias_key(subject_name), "")
+            if matched:
+                bound = matched
+            else:
+                report["skipped"].append(
+                    f"镜头{index}：台词块「{block_id}」绑的主体「{subject_name}」"
+                    "在本镜找不到同名主体，已按未绑主体处理"
+                )
+        timbre = str(entry.get("timbre_audio") or "").strip()
+        if timbre and alias_key(timbre) not in audio_aliases:
+            report["skipped"].append(
+                f"镜头{index}：台词块「{block_id}」的音色来源「{timbre}」"
+                "在本机找不到同名参考声音，已清空"
+            )
+            timbre = ""
+        kind = str(entry.get("kind") or "dialogue")
+        items.append(
+            {
+                "id": block_id,
+                "kind": "visible_text" if kind == "visible_text" else "dialogue",
+                "speaker": bound,
+                "speaker_name": str(entry.get("speaker_name") or ""),
+                "kind_line": str(entry.get("kind_line") or "dialogue"),
+                "language": str(entry.get("language") or "Auto"),
+                "voice": str(entry.get("voice") or ""),
+                "emotion": str(entry.get("emotion") or ""),
+                "accent": str(entry.get("accent") or ""),
+                "timbre_audio": timbre,
+                "lip_sync": str(entry.get("lip_sync") or ""),
+                "continuity": str(entry.get("continuity") or ""),
+                "start": clamp(entry.get("start")),
+                "end": clamp(entry.get("end")),
+                "context": str(entry.get("context") or ""),
+            }
+        )
+    return items
+
+
 def _import_visual_markers(
     group: Mapping[str, Any],
     index: int,
@@ -1006,6 +1142,8 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                 # 台词与画面文字：只导本镜自己的（不含全局）。
                 "dialogue": _export_dialogue(shot),
                 "visible_text": _export_visible_text(shot),
+                # 内联块参数：正文在 prompt_rows 里（带定界符），这里只带参数。
+                "inline_blocks": _export_inline_blocks(shot),
                 # 视觉保留四档：键是素材池 id（与 references[].material 同一个命名空间）。
                 "visual_markers": _export_visual_markers(shot),
                 "camera": {
@@ -1696,6 +1834,8 @@ def _import_groups(
         if dialogue is not None:
             shot["dialogue"] = dialogue
         shot["visible_text"] = _import_visible_text(group, index, duration, report)
+        # 内联块参数：正文随 prompt_rows 走，这里只带参数。
+        shot["inline_blocks"] = _import_inline_blocks(group, shot, index, duration, report, pool)
         shot["visual_markers"] = _import_visual_markers(group, index, material_map, report)
         # 绑定顺序：公共素材在前，组内素材按包里的原始编号往后。
         shot["_pending_order"] = list(shared_pool_ids) + list(group_pool_ids)

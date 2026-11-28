@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Mapping, Sequence
 
 try:
@@ -242,6 +243,12 @@ def enrich_dialogue(
                     "end": line.get("end"),
                     "text": str(line.get("text") or ""),
                     "kind": str(line.get("kind") or "dialogue"),
+                    # 内联块专属：占位符（就地替换）、逐块语言与延续短语、音色来源。
+                    "marker": str(line.get("marker") or ""),
+                    "language": str(line.get("language") or ""),
+                    "continuity": str(line.get("continuity") or ""),
+                    "lip_sync": str(line.get("lip_sync") or ""),
+                    "timbre_audio": str(line.get("timbre_audio") or ""),
                 }
             )
         speakers.append(
@@ -266,12 +273,257 @@ def enrich_dialogue(
     }
 
 
+# --------------------------------------------------------------------------- #
+# 内联块：提示词正文里的台词块与画面文字块
+# --------------------------------------------------------------------------- #
+
+#: 内联块的定界符。**用户看不见**：镜像层把定界符渲染成透明（但占宽），
+#: 于是框内只看到「你终于来了。」这样一块带底色的正文。
+#:
+#: 文本形态：«台词:d1»你终于来了。«/台词» / «文字:v1»营业中«/文字»。
+#: 块 id 藏在定界符里 → 参数绑定稳定（增删别的块不会串位）。
+BLOCK_KIND_LABELS: dict[str, str] = {"dialogue": "台词", "visible_text": "文字"}
+BLOCK_LABELS: dict[str, str] = {"台词": "dialogue", "文字": "visible_text"}
+
+#: 占位符（Unicode 私有区）：块区域在送进内核前先换成占位符，
+#: 内核编译出官方句后再就地换回去。私有区字符绝不会混进最终正文。
+PLACEHOLDER_START = "\ue000"
+PLACEHOLDER_END = "\ue001"
+
+_RE_BLOCK_OPEN = re.compile(r"«(台词|文字):([A-Za-z0-9_]+)»")
+_RE_BLOCK_CLOSE = re.compile(r"«/(台词|文字)»")
+_RE_PLACEHOLDER = re.compile(f"{PLACEHOLDER_START}.*?{PLACEHOLDER_END}")
+
+
+def block_marker(kind: str, block_id: str) -> str:
+    """块的开定界符文本（前端插入时用同一份规则拼）。"""
+
+    label = BLOCK_KIND_LABELS.get(str(kind or ""), "台词")
+    return f"«{label}:{block_id}»"
+
+
+def block_end_marker(kind: str) -> str:
+    """块的闭定界符文本。"""
+
+    label = BLOCK_KIND_LABELS.get(str(kind or ""), "台词")
+    return f"«/{label}»"
+
+
+def placeholder_for(index: int) -> str:
+    """第 index 个块在正文里的占位符。
+
+    序号**补零**：内核按占位符排序（同一时刻的块也要按正文顺序排），
+    补零后字符串排序与数字排序一致（不补零会出现 10 排在 9 前面）。
+    """
+
+    return f"{PLACEHOLDER_START}{int(index):04d}{PLACEHOLDER_END}"
+
+
+def strip_placeholders(text: str) -> str:
+    """把没被替换掉的占位符抹掉（块编译不出来时也不能漏给模型）。"""
+
+    return _RE_PLACEHOLDER.sub("", str(text or ""))
+
+
+def scan_inline_blocks(text: str) -> list[dict[str, Any]]:
+    """扫描正文里的内联块区间。
+
+    规则与前端 web/h3sd_common.js 的 inlineBlocks **完全一致**：
+
+    * 开定界符 «台词:d1» / «文字:v1»；
+    * 闭定界符必须是**同一种** «/台词» / «/文字»；
+    * 定界符不成对 → 这段**退回纯文本**（不当作块），不报错。
+
+    返回 [{kind, id, start, end, content_start, content_end, content}]：
+    start/end 是整块（含定界符），content_* 是内容（不含定界符）。
+    """
+
+    source = str(text or "")
+    blocks: list[dict[str, Any]] = []
+    cursor = 0
+    while cursor < len(source):
+        opened = _RE_BLOCK_OPEN.search(source, cursor)
+        if not opened:
+            break
+        label = opened.group(1)
+        # 闭定界符必须同种：找第一个 «/<label>»。
+        close = None
+        for candidate in _RE_BLOCK_CLOSE.finditer(source, opened.end()):
+            if candidate.group(1) == label:
+                close = candidate
+                break
+        if close is None:
+            # 不成对：跳过这个开定界符，继续找后面的块。
+            cursor = opened.end()
+            continue
+        blocks.append(
+            {
+                "kind": BLOCK_LABELS.get(label, "dialogue"),
+                "id": opened.group(2),
+                "start": opened.start(),
+                "end": close.end(),
+                "content_start": opened.end(),
+                "content_end": close.start(),
+                "content": source[opened.end() : close.start()],
+            }
+        )
+        cursor = close.end()
+    return blocks
+
+
+def _block_params(blocks_params: Any, block_id: str) -> dict[str, Any]:
+    """按 id 取块参数；找不到就用空参数（绝不报错卡住生成）。"""
+
+    for item in blocks_params if isinstance(blocks_params, (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        if str(item.get("id") or "") == str(block_id or ""):
+            return dict(item)
+    return {}
+
+
+def _block_seconds(params: Mapping[str, Any], key: str, fallback: float) -> float:
+    try:
+        return float(params.get(key))
+    except (TypeError, ValueError):
+        return float(fallback)
+
+
+def compile_inline_blocks(
+    rows: Any,
+    blocks_params: Any,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[dict[str, Any]], list[str]]:
+    """把正文里的内联块编译成台词／可见文字条目。
+
+    返回 (rows, dialogue, visible_text, warnings)：
+
+    * rows：行列表，块区域被换成占位符（内核编译完再就地换回官方句）；
+    * dialogue：与旧抽屉**同构**的台词块（每行多带 marker）；
+    * visible_text：画面文字条目（每条多带 marker）。
+    """
+
+    warnings: list[str] = []
+    out_rows: list[dict[str, Any]] = []
+    speakers: list[dict[str, Any]] = []
+    visible: list[dict[str, Any]] = []
+    marker_index = 0
+
+    for row in rows if isinstance(rows, (list, tuple)) else ():
+        if not isinstance(row, Mapping):
+            continue
+        text = str(row.get("text") or "")
+        try:
+            row_start = float(row.get("start"))
+        except (TypeError, ValueError):
+            row_start = 0.0
+        try:
+            row_end = float(row.get("end"))
+        except (TypeError, ValueError):
+            row_end = row_start
+        blocks = scan_inline_blocks(text)
+        if not blocks:
+            out_rows.append({"start": row_start, "end": row_end, "text": text})
+            continue
+
+        pieces: list[str] = []
+        cursor = 0
+        for block in blocks:
+            pieces.append(text[cursor : block["start"]])
+            cursor = block["end"]
+            params = _block_params(blocks_params, str(block.get("id") or ""))
+            marker = placeholder_for(marker_index)
+            marker_index += 1
+            content = str(block.get("content") or "").strip()
+            kind = str(block.get("kind") or "dialogue")
+            if not content:
+                # 空块：占位符留着，内核会替换成空串（并给一条非阻断告警）。
+                warnings.append("有一个台词块是空的，已经跳过")
+                pieces.append(marker)
+                continue
+            if kind == "visible_text":
+                visible.append(
+                    {
+                        "start": _block_seconds(params, "start", row_start),
+                        "end": _block_seconds(params, "end", row_end),
+                        "text": content,
+                        "context": str(params.get("context") or "").strip(),
+                        "marker": marker,
+                    }
+                )
+            else:
+                speakers.append(
+                    {
+                        "name": str(params.get("speaker_name") or "").strip(),
+                        "subject": str(params.get("speaker") or "").strip(),
+                        "voice": str(params.get("voice") or "").strip(),
+                        "emotion": str(params.get("emotion") or "").strip(),
+                        "accent": str(params.get("accent") or "").strip(),
+                        "lines": [
+                            {
+                                "start": _block_seconds(params, "start", row_start),
+                                "end": _block_seconds(params, "end", row_end),
+                                "text": content,
+                                "kind": str(params.get("kind_line") or "dialogue"),
+                                "language": str(params.get("language") or "Auto"),
+                                "continuity": str(params.get("continuity") or ""),
+                                "lip_sync": str(params.get("lip_sync") or ""),
+                                "timbre_audio": str(params.get("timbre_audio") or ""),
+                                "marker": marker,
+                            }
+                        ],
+                    }
+                )
+            pieces.append(marker)
+        pieces.append(text[cursor:])
+        out_rows.append(
+            {"start": row_start, "end": row_end, "text": "".join(pieces)}
+        )
+
+    dialogue = {
+        "enabled": bool(speakers),
+        "language": "Auto",
+        "lip_sync": "",
+        "continuity": "",
+        "speakers": speakers,
+    }
+    return out_rows, dialogue, visible, warnings
+
+
+def merge_dialogue_blocks(
+    legacy: Any,
+    inline: Mapping[str, Any],
+) -> dict[str, Any]:
+    """旧抽屉数据与内联块合并成一份台词块。
+
+    * 旧数据（shot.dialogue）继续按原样编译（老项目零改动）；
+    * 内联块的说话人排在后面 —— 官方按「真实发声顺序」编号，内联块是新的写法。
+    """
+
+    block = dict(legacy) if isinstance(legacy, Mapping) else {}
+    raw_speakers = block.get("speakers")
+    speakers = (
+        [item for item in raw_speakers if isinstance(item, Mapping)]
+        if isinstance(raw_speakers, (list, tuple))
+        else []
+    )
+    merged = dict(block)
+    merged["speakers"] = list(speakers) + list(inline.get("speakers") or [])
+    return merged
+
 __all__ = [
+    "BLOCK_KIND_LABELS",
+    "block_end_marker",
+    "block_marker",
+    "compile_inline_blocks",
     "dialogue_context",
     "enrich_dialogue",
     "resolve_speaker_registry",
     "speaker_context_for_shot",
     "speaker_identity_key",
+    "merge_dialogue_blocks",
+    "placeholder_for",
+    "scan_inline_blocks",
     "speaker_label",
     "speaker_table",
+    "strip_placeholders",
 ]

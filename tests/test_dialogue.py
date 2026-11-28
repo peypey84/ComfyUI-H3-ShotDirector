@@ -466,9 +466,15 @@ def test_the_dialogue_context_marks_the_first_appearance():
     assert enriched["speakers"][0]["first"] is False
 
 
-def test_the_drawer_has_no_speaker_id_control():
-    """台词抽屉里没有编号控件：编号是系统算出来的。"""
+def test_the_block_panel_has_no_speaker_id_control():
+    """台词块参数里没有编号控件：编号是系统算出来的。
 
-    assert 'key: "dialogue"' in MAIN_JS
-    assert "台词与画面文字" in MAIN_JS
-    assert "speaker_id" not in MAIN_JS, "抽屉不该自己存编号"
+    第 48 节：台词不再走独立抽屉，改成写在提示词正文里的**内联块**。
+    编号仍然由系统按真实发声顺序分配 —— 界面里**没有**编号输入口，
+    也不许前端自己存编号。
+    """
+
+    assert "＋台词" in MAIN_JS, "提示词区没有插入台词块的按钮"
+    assert "＋画面文字" in MAIN_JS, "提示词区没有插入画面文字块的按钮"
+    assert "speaker_id" not in MAIN_JS, "界面不该自己存编号"
+    assert "台词与画面文字" not in MAIN_JS, "台词抽屉已经取消（参数进内联块）"

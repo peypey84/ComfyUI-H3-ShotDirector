@@ -116,7 +116,13 @@ def build_director_inputs(
         "camera_speed": str(camera.get("speed") or "自动/未指定"),
         "motion_strength": str(camera.get("motion_strength") or "自动/未指定"),
         "camera_focus": str(camera.get("movement_focus") or ""),
-        "prompt_rows": json.dumps(list(config.get("prompt_rows") or []), ensure_ascii=False),
+        # 分行提示词：取**状态层编译过的**那份（内联块区域已换成占位符）。
+        # 不能用 config 里的原始行 —— 那样内核拿到的还是带定界符的原文，
+        # 占位符不在，块就没法就地替换成官方句。
+        "prompt_rows": json.dumps(
+            list(entry.get("prompt_rows") or config.get("prompt_rows") or []),
+            ensure_ascii=False,
+        ),
         "subjects": json.dumps(list(entry.get("subjects") or []), ensure_ascii=False),
         # 全局提示词单独传：内核用**素材**别名表编译它（全局段不能 @主体）。
         "global_prompt_text": str(config.get("global_prompt_text") or ""),

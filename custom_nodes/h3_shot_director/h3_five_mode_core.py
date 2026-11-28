@@ -242,6 +242,17 @@ def _clean(value: Any) -> str:
     return str(value or "").strip()
 
 
+#: 内联块的占位符（Unicode 私有区）：与 control_desk_dialogue 的定义一致。
+#: 块编译不出来时用它把占位符抹掉 —— 私有区字符绝不能漏给模型。
+_MARKER_PATTERN = re.compile("\ue000.*?\ue001")
+
+
+def _strip_markers(text: str) -> str:
+    """把没被替换掉的占位符抹掉。"""
+
+    return _MARKER_PATTERN.sub("", str(text or ""))
+
+
 def _optional_float(value: Any) -> float | None:
     """把任意值转成 float；无法转换（或缺省）时返回 ``None``。"""
 
@@ -455,7 +466,12 @@ def _compile_narration_shortcuts(text: str) -> str:
     pattern = re.compile(r"(?:旁白|画外音|解说)\s*[:：]\s*(?P<line>[^\r\n]+)")
 
     def replace(match: re.Match[str]) -> str:
-        line = _dialogue_text(match.group("line"))
+        raw_line = str(match.group("line") or "")
+        # 内联块已经被编译成官方句（带 <d>）→ 这一行不是快捷句，原样保留。
+        # 否则「旁白：<块>」会被再包一层，官方句式就重复了。
+        if "<d>" in raw_line or _MARKER_PATTERN.search(raw_line):
+            return match.group(0)
+        line = _dialogue_text(raw_line)
         language = _detect_dialogue_language(line)
         return (
             f"Narration says in an off-screen voiceover: <d>[{language}]{line}</d> "
@@ -573,7 +589,12 @@ def _compile_ref_dialogue_shortcuts(
     def replace(match: re.Match[str]) -> str:
         person_alias = match.group("person")
         audio_alias = match.groupdict().get("audio") or ""
-        line = _dialogue_text(match.group("line"))
+        raw_line = str(match.group("line") or "")
+        # 内联块已经被编译成官方句（带 <d>）→ 原样保留，别再包一层。
+        # 「@人物说：<块>」里的引导语由用户自己写，按口径保留在原位。
+        if "<d>" in raw_line or _MARKER_PATTERN.search(raw_line):
+            return match.group(0)
+        line = _dialogue_text(raw_line)
         if not line:
             raise ValueError(f"{person_alias}的台词不能为空")
 
@@ -752,10 +773,13 @@ def _apply_body_items(
     entries: Sequence[tuple[float, str]],
     items: Sequence[Mapping[str, Any]],
 ) -> list[tuple[float, str]]:
-    """把台词句、可见文字句**按时间落进对应段落**。
+    """把台词句、可见文字句**落进对应段落**。
 
-    落点规则：一句话属于「起始时间落在它之后、且是最后一个」的那一段；
-    早于第一段的落进第一段。
+    两条路：
+
+    * **内联块**（带 ``marker``）：**就地替换** —— 段落里的占位符换成这句官方句，
+      用户自己写的引导语原样留在原位（这是第 48 节确认的口径）；
+    * **旧抽屉数据**（没有 ``marker``）：按时间**追加**到段落末尾（既有行为，老项目不变）。
     """
 
     result = [(float(start), str(text)) for start, text in entries]
@@ -763,6 +787,13 @@ def _apply_body_items(
         return result
     for item in items:
         text = str(item.get("text") or "").strip()
+        marker = str(item.get("marker") or "")
+        if marker:
+            for index, (entry_start, entry_text) in enumerate(result):
+                if marker in entry_text:
+                    result[index] = (entry_start, entry_text.replace(marker, text, 1))
+                    break
+            continue
         if not text:
             continue
         try:
@@ -777,7 +808,8 @@ def _apply_body_items(
                 break
         entry_start, entry_text = result[target]
         result[target] = (entry_start, f"{entry_text}\n{text}" if entry_text else text)
-    return result
+    # 块编译不出来时占位符会留在正文里：抹掉，绝不把私有区字符漏给模型。
+    return [(start, _strip_markers(text)) for start, text in result]
 
 
 def _coerce_json_value(value: Any, fallback: Any) -> Any:
@@ -839,6 +871,18 @@ def _speaker_identity(
     return "An unidentified speaker", ""
 
 
+def _timbre_voice_phrase(voice: Any, emotion: Any) -> str:
+    """音色短语（**不带冠词**）：``calm clear youthful female voice``。
+
+    官方 ref §7 的音色写法是 ``using the clear youthful voice timbre referenced
+    from <Audio 1>`` —— 冠词由句式自带，所以这里不能带 ``a``。
+    """
+
+    noun = DIALOGUE_VOICE_PHRASES.get(str(voice or ""), "")
+    adj = DIALOGUE_EMOTION_PHRASES.get(str(emotion or ""), "")
+    return " ".join(part for part in (adj, noun) if part)
+
+
 def _speech_sentence(
     *,
     identity: str,
@@ -847,6 +891,7 @@ def _speech_sentence(
     kind: str,
     language: str,
     text: str,
+    timbre: str = "",
 ) -> str:
     """一句话的官方写法。
 
@@ -854,6 +899,10 @@ def _speech_sentence(
     * 旁白 → ``… says in an off-screen voiceover: <d>…</d>`` ＋ 嘴唇保持闭合的说明
       （官方固定句式）
     * 歌词 → ``… sings: <d>…</d>``
+
+    ``timbre`` 是音色来源那一路参考音频的 ``<Audio N>``。官方 ref §2.4／§4.2／§5.4
+    要在 definitions、retention、正文三处同时出现它；definitions 与 retention 由参考包
+    写（见 h3_reference_pack），这里负责正文这一处。
     """
 
     head = f"{identity} ({speaker_id})"
@@ -864,6 +913,12 @@ def _speech_sentence(
         )
     if kind == "lyric":
         return f"{head} {delivery} sings: <d>[{language}] {text}</d>".replace("  ", " ")
+    if timbre and not delivery:
+        # 没有人工描述的音色时，用项目现有的简写（与 @人物 @参考声音N 快捷式一致）。
+        return (
+            f"{head} says in the reference timbre of {timbre}, "
+            f"<d>[{language}] {text}</d>"
+        )
     return f"{head} {delivery} says: <d>[{language}] {text}</d>".replace("  ", " ")
 
 
@@ -875,6 +930,8 @@ def _compile_speech_items(
     speaker_ids: Any = None,
     duration_seconds: float = 0.0,
     segment_starts: Sequence[float] = (),
+    alias_to_token: Mapping[str, str] | None = None,
+    audio_retentions: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """把台词与画面可见文字编译成**按时间落段**的句子。
 
@@ -895,6 +952,8 @@ def _compile_speech_items(
     if not isinstance(texts, (list, tuple)):
         texts = []
     tokens = dict(subject_token_by_name or {})
+    # 别名表：台词块选的「音色来源」就是一路参考音频的别名 → <Audio N>。
+    audio_tokens = dict(alias_to_token or {})
     # 全片编号表：说话人块里没带编号时，用身份键在这里查。
     registry = _coerce_json_value(speaker_ids, {})
     if not isinstance(registry, Mapping):
@@ -934,6 +993,9 @@ def _compile_speech_items(
                 end = float(line.get("end"))
             except (TypeError, ValueError):
                 end = start
+            subject_token = str(
+                tokens.get(str(speaker.get("subject") or "").strip()) or ""
+            )
             events.append(
                 {
                     "speaker": speaker,
@@ -942,6 +1004,12 @@ def _compile_speech_items(
                     "start": start,
                     "end": end,
                     "kind": str(line.get("kind") or "dialogue"),
+                    # 内联块：占位符（就地替换用）、逐块语言与延续短语、音色来源。
+                    "marker": str(line.get("marker") or ""),
+                    "language": str(line.get("language") or ""),
+                    "continuity": str(line.get("continuity") or ""),
+                    "timbre_audio": str(line.get("timbre_audio") or ""),
+                    "subject_token": subject_token,
                     "order": (order, line_order),
                 }
             )
@@ -952,7 +1020,14 @@ def _compile_speech_items(
     seen_speakers: set[str] = set()
     groups: dict[tuple[int, float], list[dict[str, Any]]] = {}
     for event in events:
-        key = (_segment_index(event["start"], starts), round(event["start"], 3))
+        # 分组键带占位符：内联块**各占一组** —— 同一时刻里的两个块不能挤成一句
+        # （否则只有一个占位符被替换，另一个块的台词就丢了）。
+        # 旧抽屉数据没有占位符，分组方式与以前完全一样。
+        key = (
+            _segment_index(event["start"], starts),
+            round(event["start"], 3),
+            str(event.get("marker") or ""),
+        )
         groups.setdefault(key, []).append(event)
 
     for key in sorted(groups):
@@ -965,13 +1040,44 @@ def _compile_speech_items(
         parts: list[dict[str, Any]] = []
         for event in group:
             speaker = event["speaker"]
-            identity, delivery = _speaker_identity(speaker, tokens)
+            identity, base_delivery = _speaker_identity(speaker, tokens)
+            # 音色来源：官方 ref §2.4／§4.2／§5.4 —— 正文要点明「用这路参考音频的音色」。
+            timbre = ""
+            alias = str(event.get("timbre_audio") or "")
+            if alias:
+                token = str(audio_tokens.get(alias) or audio_tokens.get("@" + alias) or "")
+                # E5：同一路音频不能既整轨复刻又当音色来源
+                # （官方 §4.2：一个标签只能有一个保留标记）。
+                # 整轨复刻优先 —— 那一路已经是成片音轨了，音色引用作废。
+                if token.startswith("<Audio ") and str(
+                    (audio_retentions or {}).get(token) or ""
+                ) != "fully_copy":
+                    timbre = token
             # 首次出现给足识别信息；本镜里已经说过话就简写成 "in the same voice"。
-            if event["speaker_id"] in seen_speakers or not bool(speaker.get("first", True)):
+            repeat = event["speaker_id"] in seen_speakers or not bool(speaker.get("first", True))
+            delivery = base_delivery
+            voice_phrase = _timbre_voice_phrase(speaker.get("voice"), speaker.get("emotion"))
+            accent_tail = DIALOGUE_ACCENT_PHRASES.get(str(speaker.get("accent") or ""), "")
+            if timbre:
+                # 音色来源＝某路参考音频：官方 ref §7 的写法是
+                # 「using the <声线> timbre referenced from <Audio N>」。
+                # 没有人工声线时退回项目简写「in the reference timbre of <Audio N>」。
+                if voice_phrase:
+                    delivery = (
+                        f"in the same {voice_phrase} referenced from {timbre}"
+                        if repeat
+                        else f"using the {voice_phrase} timbre referenced from {timbre}"
+                    )
+                else:
+                    delivery = f"in the reference timbre of {timbre}"
+                if accent_tail:
+                    delivery = f"{delivery} {accent_tail}"
+            elif repeat:
                 delivery = "in the same voice"
             seen_speakers.add(str(event["speaker_id"]))
             text = _dialogue_text(event["raw"])
-            language = default_language
+            # 逐块语言优先（内联块自带）；没有就用镜头级默认，Auto 才去猜。
+            language = str(event.get("language") or default_language) or default_language
             if language == "Auto":
                 language = _detect_dialogue_language(text)
             parts.append(
@@ -984,6 +1090,10 @@ def _compile_speech_items(
                     "text": text,
                     "start": event["start"],
                     "end": event["end"],
+                    "marker": event.get("marker") or "",
+                    "timbre": timbre,
+                    "subject_token": event.get("subject_token") or "",
+                    "continuity": event.get("continuity") or "",
                 }
             )
         if len(distinct) > 1:
@@ -1002,25 +1112,48 @@ def _compile_speech_items(
                 kind=str(part["kind"]),
                 language=str(part["language"]),
                 text=str(part["text"]),
+                timbre=str(part.get("timbre") or ""),
             )
         # 跨切镜：起点段尾写 scenetrans，后续段首写 scenetrans + 延续短语。
         line_end = max(float(part["end"]) for part in parts)
-        last_segment = _segment_index(line_end, starts)
+        marked = bool(str(parts[0].get("marker") or ""))
+        # 内联块的结束时刻按「不含端点」算：默认的行尾＝下一行的起点，
+        # 那不算跨切镜（否则每句内联台词后面都会莫名多一句延续说明）。
+        probe = line_end - 1e-6 if marked else line_end
+        last_segment = _segment_index(probe, starts)
         cross_cut = last_segment > segment
         if cross_cut:
             sentence = f"{sentence} <scenetrans>"
-        items.append({"start": float(key[1]), "text": sentence})
+        items.append(
+            {
+                "start": float(key[1]),
+                "text": sentence,
+                # 内联块：占位符 → 官方句**就地**替换（引导语留在原位）。
+                "marker": str(parts[0].get("marker") or ""),
+                "timbre_token": str(parts[0].get("timbre") or ""),
+                "subject_token": str(parts[0].get("subject_token") or ""),
+            }
+        )
         if cross_cut:
+            # 延续短语：内联块自带优先，没有就用镜头级默认。
+            phrase = str(parts[0].get("continuity") or continuity) or continuity
             for follow in range(segment + 1, last_segment + 1):
                 items.append(
                     {
                         "start": starts[follow],
-                        "text": f"<scenetrans> The voice {continuity}.",
+                        "text": f"<scenetrans> The voice {phrase}.",
                     }
                 )
         # 被本镜结尾截断：句末写 cutoff（官方 §5.4）。
-        if float(duration_seconds) > 0 and line_end >= float(duration_seconds) - 1e-9:
-            items[-1]["text"] = str(items[-1]["text"]) + " <cutoff>"
+        # 内联块按「真的越过片尾」算：默认时间＝整行，不算被截断。
+        if float(duration_seconds) > 0:
+            cutoff = (
+                line_end > float(duration_seconds) + 1e-9
+                if marked
+                else line_end >= float(duration_seconds) - 1e-9
+            )
+            if cutoff:
+                items[-1]["text"] = str(items[-1]["text"]) + " <cutoff>"
 
     for entry in texts:
         if not isinstance(entry, Mapping):
@@ -1034,7 +1167,8 @@ def _compile_speech_items(
         except (TypeError, ValueError):
             start = 0.0
         sentence = f'{context} reading "{raw}"' if context else f'The visible text reads "{raw}"'
-        items.append({"start": start, "text": sentence})
+        # 内联块：画面文字块同样**就地**替换（引导语「信纸上写着：」留在原位）。
+        items.append({"start": start, "text": sentence, "marker": str(entry.get("marker") or "")})
 
     items.sort(key=lambda item: float(item.get("start") or 0.0))
     return items
@@ -1435,7 +1569,9 @@ def _supplies_sentences(pack: Mapping[str, Any]) -> list[str]:
     picture_roles = pack.get("picture_roles") or {}
     audio_roles = pack.get("audio_roles") or {}
     audio_sources = pack.get("audio_sources") or {}
-    audio_retentions = pack.get("audio_retentions") or {}
+    # 复制一份：内联块的音色来源会把那一路的保留标记改成 reference，
+    # 不能回头改到参考包本体上（同一个包会被别的镜复用）。
+    audio_retentions = dict(pack.get("audio_retentions") or {})
     video_roles = pack.get("video_roles") or {}
     sentences: list[str] = []
     for token, role in picture_roles.items():
@@ -1518,6 +1654,9 @@ def build_ref_chinese_prompt(
             shots=shots,
             global_text=global_compiled,
         )
+        # 自由提示词整段透传：占位符（内联块）在这条路上不会被编译，
+        # 私有区字符绝不能漏给模型 —— 直接抹掉。
+        body = _strip_markers(body)
     else:
         # 条目化：台词与画面可见文字要按时间落到对应段落，所以先拿条目再渲染。
         entries, shot_count, warnings = _build_shot_entries(
@@ -1541,7 +1680,9 @@ def build_ref_chinese_prompt(
     video_roles: Mapping[str, str] = pack.get("video_roles", {})
     video_retentions: Mapping[str, str] = pack.get("video_retentions", {})
     audio_roles: Mapping[str, str] = pack.get("audio_roles", {})
-    audio_retentions: Mapping[str, str] = pack.get("audio_retentions", {})
+    # 复制一份：内联块的音色来源会把那一路的保留标记改成 reference，
+    # 不能回头改到参考包本体上（同一个包会被别的镜复用）。
+    audio_retentions: Mapping[str, str] = dict(pack.get("audio_retentions") or {})
     audio_sources: Mapping[str, str] = pack.get("audio_sources", {})
     audio_bindings = dict(pack.get("audio_bindings", {}))
 
@@ -1565,6 +1706,7 @@ def build_ref_chinese_prompt(
         for record in subject_records
     }
     # 台词与画面可见文字：与基础模式共用同一层（官方 §5.4／§5.5）。
+    items: list[dict[str, Any]] = []
     if entries is not None:
         items = _compile_speech_items(
             dialogue=dialogue,
@@ -1575,6 +1717,10 @@ def build_ref_chinese_prompt(
             speaker_ids=speaker_ids,
             duration_seconds=duration,
             segment_starts=[start for start, _ in entries],
+            # 别名表：台词块选的「音色来源」要变成正文里的 <Audio N>。
+            alias_to_token=alias_to_token,
+            # 保留标记：整轨复刻的那一路不能同时当音色来源（E5 互斥）。
+            audio_retentions=audio_retentions,
         )
         if items:
             entries = _apply_body_items(entries, items)
@@ -1591,6 +1737,16 @@ def build_ref_chinese_prompt(
             speaker_ids=speaker_ids,
         )
     )
+    # 内联块的音色来源：<Audio N> → <Subject N>。官方 §2.4 的 definitions 句
+    # （「<Audio 1> is the voice-timbre reference for <Subject 3> (S1)」）靠它。
+    for item in items:
+        timbre_token = str(item.get("timbre_token") or "")
+        subject_token = str(item.get("subject_token") or "")
+        if not (timbre_token and subject_token):
+            continue
+        director_audio_bindings[timbre_token] = subject_token
+        # 音色来源的保留标记固定 reference（官方 §4.2：只借音色，不复制录音）。
+        audio_retentions[timbre_token] = "reference"
     # A relationship authored next to the actual line is more precise than a
     # legacy upload-card binding, so it wins without mutating the source pack.
     audio_bindings.update(director_audio_bindings)
@@ -1636,7 +1792,11 @@ def build_ref_chinese_prompt(
             continue
         name = _preferred_alias(token, token_to_alias, role)
         bound_picture = _clean(audio_bindings.get(token, ""))
-        bound_subject = picture_to_subject.get(bound_picture, "")
+        if bound_picture.startswith("<Subject "):
+            # 内联块的音色绑定：绑的就是主体编号，不必再从图片编号推。
+            bound_subject = bound_picture
+        else:
+            bound_subject = picture_to_subject.get(bound_picture, "")
         if bound_subject:
             speaker_index = speaker_by_subject.get(bound_subject)
             if speaker_index is None:

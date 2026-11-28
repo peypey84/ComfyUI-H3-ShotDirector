@@ -319,6 +319,18 @@ function injectDeskStyles() {
     /* 素材片不能用粗体：粗体字宽和 textarea 里的原文对不上，含 @别名 的行会整行横移。
        改用下划线做强调，字宽与原文保持一致。 */
     .h3sd-highlight .valid{color:#64e9ff;background:#123f4d;border-radius:4px;text-decoration:underline;text-underline-offset:2px;text-decoration-color:#3f8497}.h3sd-highlight .valid.audio{color:var(--h3sd-audio);background:#4b321f;text-decoration-color:#8a6437}.h3sd-highlight .invalid{color:#ff8585;background:#4a2026;border-radius:4px;text-decoration:underline wavy #ff6868}
+    /* 内联块（台词块／画面文字块）：定界符透明（占宽不显形），内容整块带底色。
+       框内尽量简洁：只显示台词原文，靠底色区分，不显示任何标记。
+       **不能用粗体、边框、内边距** —— 任何改变字宽的写法都会让光标与可见文字错位。 */
+    .h3sd-highlight .h3sd-block-delim{color:transparent}
+    .h3sd-highlight .h3sd-block-chip{border-radius:4px;text-decoration:underline;text-underline-offset:2px}
+    .h3sd-highlight .h3sd-block-dialogue{background:#16382f;color:#a7ecd0;text-decoration-color:#3c7a67}
+    .h3sd-highlight .h3sd-block-visible_text{background:#37311d;color:#f0dfa4;text-decoration-color:#8a7a37}
+    /* 块的参数浮层：点块弹出来。挂在编辑器里，重画编辑器时跟着被清掉。 */
+    .h3sd-popover{position:fixed;z-index:1000040;width:min(420px,calc(100vw - 24px));box-sizing:border-box;padding:12px;border:1px solid #426173;border-radius:10px;background:#101a22;box-shadow:0 18px 48px #000b}
+    .h3sd-popover .h3sd-drawer-grid{padding:0}
+    .h3sd-popover-foot{display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #24333d}
+    .h3sd-block-tools{margin:-2px 0 8px}
     /* @素材菜单：挂到 body 上用 fixed 定位，所以自带字体与盒模型。 */
     .h3sd-mentions{position:fixed;z-index:1000030;display:grid;max-height:230px;overflow:auto;border:1px solid #426173;border-radius:8px;background:#111c24;box-shadow:0 14px 40px #000a;color:var(--h3sd-bone);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif}
     .h3sd-mentions[hidden]{display:none}
@@ -1177,7 +1189,7 @@ function openWorkbench(node, state, refreshEntry) {
   let dirtyBadgeUpdater = () => {};
 
   /**
-   * 「声音与配乐」抽屉里依赖左栏素材的那两块（A 段原声轨、D 段参考声音）的重绘入口。
+   * 「背景声与配乐」抽屉里依赖左栏素材的那两块（A 段原声轨、D 段参考声音）的重绘入口。
    *
    * 抽屉是 renderEditor 时一次性搭好的静态快照，而左栏素材一改只走 renderAssets()；
    * 不挂这个钩子，传完声音素材后抽屉会一直停在打开那一刻，看着像「没反应」。
@@ -2908,6 +2920,226 @@ function openWorkbench(node, state, refreshEntry) {
       ...subjectMentions(state, current),
       ...(state.materials?.pool ?? []),
     ];
+
+    // ── 内联块：台词块／画面文字块 ───────────────────────────────────────
+    // 块就写在提示词正文里：定界符用户看不见（镜像层画成透明，只占宽），
+    // 整块内容带底色显示；点块弹参数浮层。
+    // 参数按块 id 存在 shot.inline_blocks —— 正文是唯一真源，参数表只是附着的设置。
+    const inlineBlocks = Array.isArray(current.inline_blocks)
+      ? current.inline_blocks
+      : (current.inline_blocks = []);
+    /** 取块的参数；没有就建一份默认值（绝不报错）。 */
+    const blockParams = (id, kind) => {
+      let item = inlineBlocks.find((entry) => String(entry?.id ?? "") === String(id));
+      if (!item) {
+        item = {
+          id: String(id),
+          kind: kind === "visible_text" ? "visible_text" : "dialogue",
+          speaker: "",
+          speaker_name: "",
+          kind_line: "dialogue",
+          language: "Auto",
+          voice: "自动匹配角色",
+          emotion: "自然",
+          accent: "普通话",
+          timbre_audio: "",
+          lip_sync: "自然同步（推荐）",
+          continuity: "",
+          start: 0,
+          end: shotDuration,
+          context: "",
+        };
+        inlineBlocks.push(item);
+      }
+      return item;
+    };
+    /** 下一个没被用过的块 id：d1、d2……／v1、v2…… */
+    const nextBlockId = (kind) => {
+      const prefix = kind === "visible_text" ? "v" : "d";
+      let index = 1;
+      while (inlineBlocks.some((entry) => String(entry?.id ?? "") === prefix + index)) {
+        index += 1;
+      }
+      return prefix + index;
+    };
+    /** 音色来源的候选：本镜的各路参考声音（官方 §2.4 的 <Audio N>）。 */
+    const timbreCandidates = () => {
+      const candidates = sourceAudioCandidates(state, current);
+      return candidates.audios
+        .map((item) => {
+          const raw = String(item.entry?.alias ?? "");
+          if (!raw) return null;
+          return {
+            alias: "@" + aliasKey(aliasWithoutAt(raw)),
+            token: item.token,
+            filename: String(item.entry?.filename ?? ""),
+          };
+        })
+        .filter(Boolean);
+    };
+    /**
+     * 块的参数浮层：点块弹出来，改完就地落盘。
+     *
+     * 浮层挂在编辑器里：重画编辑器时它跟着被清掉，不会变成没人管的孤儿浮层。
+     */
+    const openBlockPanel = (block, detail) => {
+      const params = blockParams(block.id, block.kind);
+      const panel = el("div", "h3sd-popover");
+      const grid = el("div", "h3sd-drawer-grid");
+      const notice = el("div", "h3sd-notice h3sd-span-all");
+      /** 音色来源与「本镜原声」互斥：同一路音频不能既复刻又当音色（官方 §4.2）。 */
+      const renderNotice = () => {
+        notice.replaceChildren();
+        const picked = timbreCandidates().find((item) => item.alias === params.timbre_audio);
+        if (!picked) return;
+        const ownMode = current.production?.audio_mode ?? null;
+        const effectiveMode = String(ownMode ?? state.globals?.audio_mode ?? AUDIO_MODE_GENERATE);
+        if (effectiveMode !== AUDIO_MODE_SOURCE) return;
+        const target = sourceAudioTarget(state, current);
+        if (!target?.token || target.token !== picked.token) return;
+        notice.append(
+          document.createTextNode(
+            picked.token +
+              " 已经是本镜的原声轨，不能再当音色来源：官方规定同一路音频只能有一种保留关系。" +
+              "换一路参考声音，或把「本镜声音」改成「生成声音」。",
+          ),
+        );
+      };
+      /** 改一个参数：落盘 + 重画告警（音色来源变了，互斥提示要跟着变）。 */
+      const setParam = (key, value) => {
+        params[key] = value;
+        save();
+        renderNotice();
+      };
+      const numberField = (label, key) => {
+        const input = el("input", "h3sd-input");
+        input.type = "number";
+        input.step = "0.1";
+        input.min = "0";
+        input.max = String(shotDuration);
+        input.value = String(Number(params[key] ?? 0));
+        input.addEventListener("change", () => {
+          const value = Number.parseFloat(input.value);
+          params[key] = Number.isFinite(value) ? Math.max(0, value) : 0;
+          input.value = String(params[key]);
+          save();
+        });
+        return field(label, input);
+      };
+      if (block.kind === "visible_text") {
+        grid.append(
+          numberField("起始秒", "start"),
+          numberField("结束秒", "end"),
+          field(
+            "英文上下文",
+            textInput(params.context, (value) => setParam("context", value), {
+              placeholder: "这个句子在画面里怎么出现，例如：A red neon sign above the doorway",
+            }),
+          ),
+        );
+      } else {
+        const subjectOptions = [["", "（不绑主体）"]];
+        (current.subjects ?? []).forEach((subject) => {
+          subjectOptions.push([String(subject.name ?? ""), String(subject.name ?? "")]);
+        });
+        const timbreOptions = [["", "人工描述（用下面的声线／情绪）"]];
+        timbreCandidates().forEach((item) => {
+          timbreOptions.push([item.alias, item.token + " · " + item.filename]);
+        });
+        grid.append(
+          field(
+            "说话人",
+            select(subjectOptions, params.speaker, (value) => setParam("speaker", value)),
+            {
+              hint:
+                "绑了主体，说话人的身份短语与跨镜编号都由主体决定" +
+                "（官方要求同一说话人跨镜保持同一个 (Sx)）。",
+            },
+          ),
+          field(
+            "名称",
+            textInput(params.speaker_name, (value) => setParam("speaker_name", value), {
+              placeholder: "不绑主体时，用它识别这个说话人",
+            }),
+          ),
+          field(
+            "类型",
+            select(dialogueKindOptions(), params.kind_line, (value) => setParam("kind_line", value)),
+          ),
+          field(
+            "语言",
+            select(dialogueLanguageOptions(), params.language, (value) => setParam("language", value)),
+          ),
+          field(
+            "声线",
+            select(voiceStyleOptions(), params.voice, (value) => setParam("voice", value)),
+          ),
+          field(
+            "情绪",
+            select(voiceEmotionOptions(), params.emotion, (value) => setParam("emotion", value)),
+          ),
+          field(
+            "口音",
+            select(accentOptions(), params.accent, (value) => setParam("accent", value)),
+          ),
+          field(
+            "音色来源",
+            select(timbreOptions, params.timbre_audio, (value) => setParam("timbre_audio", value)),
+            {
+              hint:
+                "复用某一路参考声音当说话人的音色来源：官方会在正文、定义句、保留句三处同时写明这一路。",
+            },
+          ),
+          field(
+            "口型与声音优先级",
+            select(lipSyncOptions(), params.lip_sync, (value) => setParam("lip_sync", value)),
+          ),
+          field(
+            "跨切镜延续",
+            select(continuityPhraseOptions(), params.continuity, (value) => setParam("continuity", value)),
+          ),
+          numberField("起始秒", "start"),
+          numberField("结束秒", "end"),
+        );
+      }
+      grid.append(notice);
+      const foot = el("div", "h3sd-popover-foot");
+      foot.append(
+        button("h3sd-mini", "完成", () => close()),
+        el("span", "h3sd-audio-note", "正文里的定界符是内部标记：复制出去会自动去掉。"),
+      );
+      panel.append(grid, foot);
+      const x = Number(detail?.event?.clientX ?? 0);
+      const y = Number(detail?.event?.clientY ?? 0);
+      const place = () => {
+        const width = panel.offsetWidth || 340;
+        const height = panel.offsetHeight || 220;
+        let left = x;
+        let top = y + 8;
+        if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+        if (top + height > window.innerHeight - 8) top = Math.max(8, y - height - 8);
+        panel.style.left = left + "px";
+        panel.style.top = top + "px";
+      };
+      const onOutside = (event) => {
+        if (!panel.contains(event.target)) close();
+      };
+      const onKey = (event) => {
+        if (event.key === "Escape") close();
+      };
+      const close = () => {
+        document.removeEventListener("mousedown", onOutside, true);
+        document.removeEventListener("keydown", onKey, true);
+        window.removeEventListener("resize", place);
+        panel.remove();
+      };
+      editor.appendChild(panel);
+      place();
+      document.addEventListener("mousedown", onOutside, true);
+      document.addEventListener("keydown", onKey, true);
+      window.addEventListener("resize", place);
+      renderNotice();
+    };
     const shotBox = promptRowBox({
       rows: current.prompt_rows,
       duration: shotDuration,
@@ -2921,278 +3153,26 @@ function openWorkbench(node, state, refreshEntry) {
         save();
       },
       onCommit: save,
+      onBlockClick: (block, detail) => openBlockPanel(block, detail),
     });
     editor.append(shotBox.wrap);
-    // ── 台词与画面文字（官方 base §5.4／§5.5） ──────────────────────────────
-    // A 本镜台词：启用开关、语言标签、口型与声音优先级、跨切镜延续短语。
-    // B 说话人：逐条添加；每条下面挂台词行（起始秒 ＋ 结束秒 ＋ 原文 ＋ 类型）。
-    // C 画面可见文字：逐条添加（起始秒 ＋ 结束秒 ＋ 原文 ＋ 英文上下文）。
-    //
-    // **没有 S1／S2 编号控件**：官方明文禁止用户自行编号，编号由系统按真实
-    // 发声顺序一次分配、全片复用，界面在「最终提示词」预览里只读显示。
-    //
-    // 台词行与可见文字行用**同一套**行控件（timedLineRow）：动作与按钮文案
-    // 与「分镜提示词」的行完全一致（＋行 / 删行），列宽也一致。
-    const dialogueDrawer = el("details", "h3sd-drawer");
-    dialogueDrawer.append(el("summary", "", "台词与画面文字"));
-    bindDrawer(dialogueDrawer, { key: "dialogue", defaultOpen: false, shotId: current.id });
-    const dialogueGrid = el("div", "h3sd-drawer-grid");
-    const dialogueDuration = shotDurationSeconds(current, state.globals);
-    const dialogue = current.dialogue ?? (current.dialogue = defaultDialogue());
-    const dialogueSpeakers = Array.isArray(dialogue.speakers)
-      ? dialogue.speakers
-      : (dialogue.speakers = []);
-    const visibleText = Array.isArray(current.visible_text)
-      ? current.visible_text
-      : (current.visible_text = []);
-
-    // ---- A. 本镜台词 ----
-    const enableLine = el("div", "h3sd-field-note");
-    enableLine.append(
-      toggle(Boolean(dialogue.enabled), (next) => {
-        dialogue.enabled = next;
+    // 插入块：插进当前聚焦的那一行（没聚焦就插最后一行），光标落在定界符之间。
+    const blockTools = el("div", "h3sd-prompt-row-actions h3sd-block-tools");
+    blockTools.append(
+      button("h3sd-mini", "＋台词", () => {
+        const id = nextBlockId("dialogue");
+        shotBox.insertBlock("dialogue", id);
+        blockParams(id, "dialogue");
         save();
-        renderEditor();
       }),
-      document.createTextNode(" 启用本镜台词"),
-    );
-    dialogueGrid.append(
-      field("本镜台词", enableLine, {
-        hint:
-          "打开后，这一镜的台词与画面可见文字会按官方写法落进正文。\n" +
-          "台词写在 <d> 里（只有语言标签 ＋ 你的原文，逐字保留、不翻译），" +
-          "身份短语、说话人编号 (S1) 与语气写在 <d> 外面。\n" +
-          "说话人编号由系统按真实发声顺序分配，跨镜保持同一个编号 —— " +
-          "所以这里没有编号选项（官方明文禁止自行编号）。",
-      }),
-      field("台词语言", select(dialogueLanguageOptions(), dialogue.language, (value) => {
-        dialogue.language = value;
+      button("h3sd-mini", "＋画面文字", () => {
+        const id = nextBlockId("visible_text");
+        shotBox.insertBlock("visible_text", id);
+        blockParams(id, "visible_text");
         save();
-      }), {
-        hint: "台词的官方语言标签。跟随台词自动判断＝按这一镜的台词原文判定；中英混写时建议手动指定。",
-      }),
-      field("口型与声音优先级", select(lipSyncOptions(), dialogue.lip_sync, (value) => {
-        dialogue.lip_sync = value;
-        save();
-      }), {
-        hint:
-          "这一镜说话时，画面里人物的嘴型与声音谁优先。\n" +
-          "官方正文没有「口型优先级」这一条指令句，所以它只作为本镜台词的设定保存" +
-          "并随导演包传递，不写进提示词正文 —— 提示词里只出现官方认的那几句。",
-      }),
-      field("跨切镜延续", select(continuityPhraseOptions(), dialogue.continuity, (value) => {
-        dialogue.continuity = value;
-        save();
-      }), {
-        hint:
-          "台词跨过切镜时，用哪句官方短语说明声音延续下去（官方四个短语之一）。\n" +
-          "不写＝台词不跨切镜；写了以后，跨切的那句台词会在两段连接点都标 <scenetrans>，" +
-          "并写明这句延续短语。",
       }),
     );
-
-    // ---- B. 说话人 ----
-    const speakerBox = el("div", "h3sd-audio-marks h3sd-span-all");
-    const newSpeaker = () => ({
-      name: "",
-      subject: "",
-      voice: "自动匹配角色",
-      emotion: "自然",
-      accent: "",
-      lines: [{ start: 0, end: dialogueDuration, text: "", kind: "dialogue" }],
-    });
-    const renderSpeakers = () => {
-      speakerBox.replaceChildren();
-      const subjectOptions = [["", "（不绑主体）"]];
-      (current.subjects ?? []).forEach((subject) => {
-        subjectOptions.push([String(subject.name ?? ""), String(subject.name ?? "")]);
-      });
-      dialogueSpeakers.forEach((speaker, index) => {
-        const lines = Array.isArray(speaker.lines) ? speaker.lines : (speaker.lines = []);
-        const card = el("div", "h3sd-field-stack");
-        const head = el("div", "h3sd-audio-mark-row");
-        head.append(
-          el("span", "h3sd-audio-token", speaker.subject || speaker.name || "新说话人"),
-          el("span", "h3sd-audio-role", speaker.subject ? "已绑主体" : "未绑主体（按名称识别）"),
-        );
-        const headActions = el("div", "h3sd-prompt-row-actions");
-        headActions.append(
-          button("h3sd-mini", "＋行", () => {
-            dialogueSpeakers.splice(index + 1, 0, newSpeaker());
-            save();
-            renderSpeakers();
-          }),
-          button("h3sd-mini danger", "删行", () => {
-            dialogueSpeakers.splice(index, 1);
-            save();
-            renderSpeakers();
-          }),
-        );
-        head.append(headActions);
-        card.append(head);
-        const fields = el("div", "h3sd-drawer-grid");
-        fields.append(
-          field("名称", textInput(speaker.name, (value) => {
-            speaker.name = value;
-            save();
-          }, { placeholder: "未绑主体时，用它识别这个说话人" })),
-          field("绑主体", select(subjectOptions, speaker.subject, (value) => {
-            speaker.subject = value;
-            save();
-            renderSpeakers();
-          })),
-          field("声线", select(voiceStyleOptions(), speaker.voice, (value) => {
-            speaker.voice = value;
-            save();
-          })),
-          field("情绪", select(voiceEmotionOptions(), speaker.emotion, (value) => {
-            speaker.emotion = value;
-            save();
-          })),
-          field("口音", select(accentOptions(), speaker.accent, (value) => {
-            speaker.accent = value;
-            save();
-          })),
-        );
-        card.append(fields);
-        const lineRows = el("div", "h3sd-prompt-rows");
-        lines.forEach((line, lineIndex) => {
-          const content = el("div", "h3sd-field-stack");
-          content.append(
-            textArea(line.text, (value) => {
-              line.text = value;
-              save();
-            }, { placeholder: "台词原文（逐字保留，不翻译）" }),
-            select(dialogueKindOptions(), line.kind, (value) => {
-              line.kind = value;
-              save();
-            }),
-          );
-          const built = timedLineRow({
-            start: Number(line.start ?? 0),
-            end: Number(line.end ?? dialogueDuration),
-            max: dialogueDuration,
-            index: lineIndex,
-            content,
-            onStart: (value) => {
-              line.start = Number(value);
-              save();
-            },
-            onEnd: (value) => {
-              line.end = Number(value);
-              save();
-            },
-            onAdd: () => {
-              lines.splice(lineIndex + 1, 0, {
-                start: Number(line.start ?? 0),
-                end: Number(line.end ?? dialogueDuration),
-                text: "",
-                kind: "dialogue",
-              });
-              save();
-              renderSpeakers();
-            },
-            onRemove: () => {
-              lines.splice(lineIndex, 1);
-              save();
-              renderSpeakers();
-            },
-          });
-          lineRows.appendChild(built.row);
-        });
-        card.append(field("台词行", lineRows, {
-          hint:
-            "每一行是一句话：起始秒 → 结束秒 → 原文 → 类型（对白／旁白／歌词）。\n" +
-            "台词区间跨过分镜提示词的切点时，会在两段连接点标 <scenetrans> 并写明延续短语；" +
-            "结束秒等于本镜时长＝被结尾截断，会标 <cutoff>。",
-        }));
-        speakerBox.append(card);
-      });
-      if (!dialogueSpeakers.length) {
-        speakerBox.append(el("div", "h3sd-audio-note", "本镜还没有说话人。点下面的「＋行」添加一个。"));
-      }
-      speakerBox.append(button("h3sd-btn", "＋行", () => {
-        dialogueSpeakers.push(newSpeaker());
-        save();
-        renderSpeakers();
-      }));
-    };
-    renderSpeakers();
-    dialogueGrid.append(field("说话人", speakerBox, {
-      hint:
-        "谁在说话：绑主体就写 <Subject N>，没绑主体就按名称生成稳定声线。\n" +
-        "**跨镜请用同一个主体名**（或同一个名称）—— 编号 (S1) 是按身份算的，" +
-        "名字不一致会被当成两个人，编号也就跟着变。",
-    }));
-
-    // ---- C. 画面可见文字 ----
-    const visibleBox = el("div", "h3sd-prompt-rows");
-    const renderVisibleText = () => {
-      visibleBox.replaceChildren();
-      visibleText.forEach((item, index) => {
-        const content = el("div", "h3sd-field-stack");
-        content.append(
-          textArea(item.text, (value) => {
-            item.text = value;
-            save();
-          }, { placeholder: "画面上真实可见的文字（招牌／字幕／霓虹字），逐字保留" }),
-          textInput(item.context, (value) => {
-            item.context = value;
-            save();
-          }, { placeholder: "英文上下文，例如：A red neon sign above the doorway" }),
-        );
-        const built = timedLineRow({
-          start: Number(item.start ?? 0),
-          end: Number(item.end ?? dialogueDuration),
-          max: dialogueDuration,
-          index,
-          content,
-          onStart: (value) => {
-            item.start = Number(value);
-            save();
-          },
-          onEnd: (value) => {
-            item.end = Number(value);
-            save();
-          },
-          onAdd: () => {
-            visibleText.splice(index + 1, 0, {
-              start: Number(item.start ?? 0),
-              end: Number(item.end ?? dialogueDuration),
-              text: "",
-              context: "",
-            });
-            save();
-            renderVisibleText();
-          },
-          onRemove: () => {
-            visibleText.splice(index, 1);
-            save();
-            renderVisibleText();
-          },
-        });
-        visibleBox.appendChild(built.row);
-      });
-      if (!visibleText.length) {
-        visibleBox.append(el("div", "h3sd-audio-note", "本镜还没有画面可见文字。点下面的「＋行」添加一条。"));
-      }
-      visibleBox.append(button("h3sd-btn", "＋行", () => {
-        visibleText.push({ start: 0, end: dialogueDuration, text: "", context: "" });
-        save();
-        renderVisibleText();
-      }));
-    };
-    renderVisibleText();
-    dialogueGrid.append(field("画面可见文字", visibleBox, {
-      hint:
-        "画面上真实可见的文字（招牌／字幕／霓虹字）：官方要求用英文双引号包住、" +
-        "**原样保留不翻译**。\n" +
-        "左边填原文，右边填英文上下文（这个句子在画面里怎么出现）。",
-    }));
-    dialogueDrawer.append(dialogueGrid);
-    editor.append(dialogueDrawer);
-
-
+    shotHead.append(blockTools);
     // 提示词拼接预览：放到编辑器最下方（用户反馈第 2 条）。
     // 最终提示词：默认**收起**。要看了再点开，省得每次编辑都占半屏。
     const previewDrawer = el("details", "h3sd-drawer");
@@ -3249,13 +3229,13 @@ function openWorkbench(node, state, refreshEntry) {
     editor.append(lensDrawer);
     focusBox.refresh();
 
-    // ── 声音与配乐（按官方口径分四段） ───────────────────────────────
+    // ── 背景声与配乐（按官方口径分四段） ─────────────────────────────
     // A 本镜声音：与右栏「分镜参数 → 声音模式」是**同一个字段**的两个入口。
     // B/C 就是官方三段式的第 2、3 段（overall_soundscape / non_diegetic_music），
     //     官方句数分别是 1–4 与 1–3，超了只提醒不阻断。
     // D 参考声音：逐路 <Audio N> 的官方保留四档（视频原声锁 fully_copy）。
     const soundDrawer = el("details", "h3sd-drawer");
-    soundDrawer.append(el("summary", "", "声音与配乐"));
+    soundDrawer.append(el("summary", "", "背景声与配乐"));
     // 这一抽屉以前改个参数就自己关上：重绘重建后按记住的状态还原。
     bindDrawer(soundDrawer, { key: "sound", defaultOpen: false, shotId: current.id });
     const soundGrid = el("div", "h3sd-drawer-grid");
@@ -3594,7 +3574,7 @@ function openWorkbench(node, state, refreshEntry) {
     styleDrawer.append(styleGrid);
 
     // ── 视觉保留（官方 ref §6.3：逐条选保留关系标记） ────────────────────────
-    // 位置：紧挨在「声音与配乐」**上方**（用户指定）。设置逻辑与 UI 参考声音
+    // 位置：紧挨在「背景声与配乐」**上方**（用户指定）。设置逻辑与 UI 参考声音
     // 抽屉 D 段「参考声音」逐路四档的做法 —— 连行结构与样式类都用同一套，
     // 两处看上去必须一模一样。
     const visualDrawer = el("details", "h3sd-drawer");

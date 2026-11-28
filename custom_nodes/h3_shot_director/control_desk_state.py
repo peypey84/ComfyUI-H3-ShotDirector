@@ -100,6 +100,14 @@ except ImportError:  # direct pure-module tests
     )
 
 
+try:
+    from .control_desk_dialogue import compile_inline_blocks, merge_dialogue_blocks
+except ImportError:  # direct pure-module tests
+    from control_desk_dialogue import (  # type: ignore[no-redef]
+        compile_inline_blocks,
+        merge_dialogue_blocks,
+    )
+
 PRODUCT_VERSION = "5.0"
 CONTROL_DESK_SCHEMA = "h3-shot-director/control-desk-v2.0"
 #: 旧版状态 schema。第一个是本项目重命名后的 v1 字面量；第二个是作者原版
@@ -663,6 +671,67 @@ def _normalise_dialogue(value: Any) -> dict[str, Any]:
     }
 
 
+def _normalise_inline_blocks(value: Any) -> list[dict[str, Any]]:
+    """归一化内联块的参数表（与正文里的块按 id 对应）。
+
+    值域清洗：非法值回落默认，**绝不报错** —— 参数表与正文不一致时，
+    以正文里的块 id 为准（正文是唯一真源，参数表只是附着的设置）。
+    """
+
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in value if isinstance(value, (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        block_id = _text(item.get("id")).strip()
+        if not block_id or block_id in seen:
+            continue
+        seen.add(block_id)
+        kind = _text(item.get("kind")).strip() or "dialogue"
+        if kind not in ("dialogue", "visible_text"):
+            kind = "dialogue"
+        line_kind = _text(item.get("kind_line")).strip() or "dialogue"
+        if line_kind not in DIALOGUE_KINDS:
+            line_kind = "dialogue"
+        language = _text(item.get("language")).strip() or "Auto"
+        if language not in DIALOGUE_LANGUAGES:
+            language = "Auto"
+        lip_sync = _text(item.get("lip_sync")).strip() or LIP_SYNC_PRIORITIES[0]
+        if lip_sync not in LIP_SYNC_PRIORITIES:
+            lip_sync = LIP_SYNC_PRIORITIES[0]
+        continuity = _text(item.get("continuity")).strip()
+        if continuity not in CONTINUITY_PHRASES:
+            continuity = ""
+        try:
+            start = float(item.get("start"))
+        except (TypeError, ValueError):
+            start = 0.0
+        try:
+            end = float(item.get("end"))
+        except (TypeError, ValueError):
+            end = start
+        result.append(
+            {
+                "id": block_id,
+                "kind": kind,
+                "speaker": _text(item.get("speaker")).strip(),
+                "speaker_name": _text(item.get("speaker_name")).strip(),
+                "kind_line": line_kind,
+                "language": language,
+                "voice": _text(item.get("voice")).strip(),
+                "emotion": _text(item.get("emotion")).strip(),
+                "accent": _text(item.get("accent")).strip(),
+                # 音色来源：某路参考音频的素材池 id（空＝用人工描述的音色）。
+                "timbre_audio": _text(item.get("timbre_audio")).strip(),
+                "lip_sync": lip_sync,
+                "continuity": continuity,
+                "start": start,
+                "end": end,
+                "context": _text(item.get("context")).strip(),
+            }
+        )
+    return result
+
 def _normalise_visible_text(value: Any) -> list[dict[str, Any]]:
     """归一化「画面可见文字」列表。
 
@@ -909,6 +978,9 @@ def _default_shot(index: int) -> dict[str, Any]:
         "dialogue": _default_dialogue(),
         # 画面可见文字（官方要求原样保留，用英文双引号包住）。
         "visible_text": [],
+        # 内联块参数（台词块／画面文字块）：按块 id 与正文里的块对应。
+        # 正文是唯一真源，这里只是附着的设置（说话人／音色／时间……）。
+        "inline_blocks": [],
         # 视觉保留四档：按素材池 id 存（不按序号 —— 删除靠前的素材不会串位）。
         "visual_markers": {},
         # 导入来的导演稿原文（六段），导出时原样带回；新写的镜头留空。
@@ -1320,6 +1392,7 @@ def _normalise_shot(
         "subjects": subjects,
         "dialogue": _normalise_dialogue(raw.get("dialogue")),
         "visible_text": _normalise_visible_text(raw.get("visible_text")),
+        "inline_blocks": _normalise_inline_blocks(raw.get("inline_blocks")),
         "visual_markers": _normalise_visual_markers(raw.get("visual_markers")),
         "director_draft": _text(raw.get("director_draft")),
         "assets": assets,
@@ -2528,6 +2601,12 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
                 f"请在左栏绑定至少一张参考图/参考视频/参考声音，"
                 f"或把该镜改成「文生」模式"
             )
+        # 内联块（提示词正文里的台词／画面文字块）：块区域先换成占位符，
+        # 内核编译出官方句后再**就地**换回去 —— 引导语原样保留（用户写的正文不动）。
+        inline_rows, inline_dialogue, inline_visible, _inline_warnings = compile_inline_blocks(
+            config.get("prompt_rows") or [],
+            shot.get("inline_blocks") or [],
+        )
         entries.append(
             {
                 "index": index,
@@ -2536,10 +2615,11 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
                 "mode": mode,
                 "input_style": str(shot.get("input_style") or "natural"),
                 "prompt_text": str(shot.get("prompt_text") or ""),
-                "prompt_rows": list(config.get("prompt_rows") or []),
-                # 台词与画面文字（官方 base §5.4／§5.5）：逐镜结构化台词。
-                "dialogue": dict(shot.get("dialogue") or {}),
-                "visible_text": list(shot.get("visible_text") or []),
+                "prompt_rows": inline_rows,
+                # 台词与画面文字（官方 base §5.4／§5.5）：旧抽屉数据继续按原样编译
+                # （老项目零改动），内联块的条目排在后面。
+                "dialogue": merge_dialogue_blocks(shot.get("dialogue") or {}, inline_dialogue),
+                "visible_text": [*list(shot.get("visible_text") or []), *inline_visible],
                 "config": config,
                 "continuity_mode": continuity_mode,
                 "continuity_source": source,

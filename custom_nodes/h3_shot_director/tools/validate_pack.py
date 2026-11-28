@@ -497,6 +497,7 @@ def _check_group(
     duration = _group_duration(group)
     _check_dialogue(group_name, group, duration, report)
     _check_visible_text(group_name, group, duration, report)
+    _check_inline_blocks(group_name, group, duration, report)
     _check_visual_markers(group_name, group, report)
 
 
@@ -888,6 +889,77 @@ def _check_visible_text(
                 f"{label} 的 context 含中文：官方要求正文全英文，context 也要写成英文",
             )
         _check_time_range("TEXT", label, item, duration, report)
+
+
+def _check_inline_blocks(
+    group_name: str, group: dict[str, Any], duration: float, report: Report
+) -> None:
+    """内联块参数（台词块／画面文字块）的结构与值域。
+
+    块的**正文**在 prompt_rows 里（带定界符）；这里只管参数。
+    """
+
+    blocks = group.get("inline_blocks")
+    if blocks is None:
+        return
+    if not isinstance(blocks, list):
+        report.error("BLK", f"{group_name}：inline_blocks 必须是数组")
+        return
+    subject_names = {
+        str(item.get("name") or "").strip()
+        for item in (group.get("subjects") or [])
+        if isinstance(item, dict)
+    }
+    seen: set[str] = set()
+    for index, block in enumerate(blocks, start=1):
+        label = f"{group_name}：inline_blocks[{index}]"
+        if not isinstance(block, dict):
+            report.error("BLK", f"{label} 必须是对象")
+            continue
+        block_id = str(block.get("id") or "").strip()
+        if not block_id:
+            report.error("BLK", f"{label} 缺 id（块与正文对不上，参数会丢）")
+            continue
+        if block_id in seen:
+            report.error("BLK", f"{label} 的 id「{block_id}」重复")
+            continue
+        seen.add(block_id)
+        kind = str(block.get("kind") or "dialogue")
+        if kind not in ("dialogue", "visible_text"):
+            report.error(
+                "BLK", f"{label} 的 kind =「{kind}」不合法（dialogue / visible_text）"
+            )
+        subject = str(block.get("speaker") or "").strip()
+        if subject and subject not in subject_names:
+            report.warn(
+                "BLK",
+                f"{label} 绑的主体「{subject}」不在本镜 subjects 里，"
+                "导入时会按未绑主体处理",
+            )
+        if kind == "dialogue":
+            line_kind = str(block.get("kind_line") or "dialogue")
+            if VOCAB_AVAILABLE and line_kind not in DIALOGUE_KINDS:
+                report.error(
+                    "BLK",
+                    f"{label} 的 kind_line =「{line_kind}」不合法（"
+                    + " / ".join(DIALOGUE_KINDS)
+                    + "）",
+                )
+            language = str(block.get("language") or "Auto")
+            if VOCAB_AVAILABLE and language not in DIALOGUE_LANGUAGES:
+                report.error(
+                    "BLK",
+                    f"{label} 的 language =「{language}」不是合法语言标签（"
+                    + " / ".join(DIALOGUE_LANGUAGES)
+                    + "）",
+                )
+        continuity = str(block.get("continuity") or "")
+        if continuity and VOCAB_AVAILABLE and continuity not in CONTINUITY_PHRASES:
+            report.error(
+                "BLK",
+                f"{label} 的 continuity =「{continuity}」不是官方四短语之一",
+            )
+        _check_time_range("BLK", label, block, duration, report)
 
 
 def _check_visual_markers(group_name: str, group: dict[str, Any], report: Report) -> None:

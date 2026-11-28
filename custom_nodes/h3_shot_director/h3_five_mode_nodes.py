@@ -1783,7 +1783,7 @@ class H3SDH3RuntimeCore(io.ComfyNode):
                     advanced=True,
                     tooltip=(
                         "空＝自动（参考视频原声优先）；video:N＝第 N 个启用参考视频的原声；"
-                        "audio:N＝第 N 路启用参考声音。工作台按「声音与配乐 → 原声轨来自」自动写入。"
+                        "audio:N＝第 N 路启用参考声音。工作台按「背景声与配乐 → 原声轨来自」自动写入。"
                     ),
                 ),
             ],

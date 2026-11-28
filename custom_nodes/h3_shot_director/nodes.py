@@ -878,7 +878,7 @@ class H3SDReferenceAudioUpload(io.ComfyNode):
                     advanced=True,
                     tooltip=(
                         "官方音频保留四档：fully_copy / partially_copy / reference / weak_reference。"
-                        "工作台「声音与配乐 → 参考声音」选了档位就从这里传进来；"
+                        "工作台「背景声与配乐 → 参考声音」选了档位就从这里传进来；"
                         "留空时按参考用途自动推导。"
                     ),
                 ),

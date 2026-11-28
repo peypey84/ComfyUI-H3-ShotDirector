@@ -1260,6 +1260,8 @@ export function defaultShot(index = 1) {
     dialogue: defaultDialogue(),
     // 画面可见文字：招牌／字幕／霓虹字，原样保留。
     visible_text: [],
+    // 内联块参数（台词块／画面文字块）：按块 id 与正文里的块对应。
+    inline_blocks: [],
     // 视觉保留四档：按素材池 id 存。
     visual_markers: {},
     // 导入来的导演稿原文，导出时原样带回。
@@ -2087,6 +2089,41 @@ export function mergeDialogue(raw) {
   };
 }
 
+/**
+ * 归一化内联块参数表（台词块／画面文字块）。
+ *
+ * 值域清洗：非法值回落默认，**绝不报错** —— 正文是唯一真源，
+ * 参数表只是附着的设置（正文里有、参数表里没有，就现场补一份默认值）。
+ */
+export function mergeInlineBlocks(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const seen = new Set();
+  return list
+    .filter((item) => {
+      const id = String(item?.id ?? "").trim();
+      if (!id || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .map((item) => ({
+      id: String(item?.id ?? "").trim(),
+      kind: item?.kind === "visible_text" ? "visible_text" : "dialogue",
+      speaker: String(item?.speaker ?? ""),
+      speaker_name: String(item?.speaker_name ?? ""),
+      kind_line: String(item?.kind_line ?? "dialogue"),
+      language: String(item?.language ?? "Auto"),
+      voice: String(item?.voice ?? "自动匹配角色"),
+      emotion: String(item?.emotion ?? "自然"),
+      accent: String(item?.accent ?? "普通话"),
+      timbre_audio: String(item?.timbre_audio ?? ""),
+      lip_sync: String(item?.lip_sync ?? "自然同步（推荐）"),
+      continuity: String(item?.continuity ?? ""),
+      start: Number(item?.start ?? 0) || 0,
+      end: Number(item?.end ?? 0) || 0,
+      context: String(item?.context ?? ""),
+    }));
+}
+
 /** 归一化画面可见文字列表。 */
 export function mergeVisibleText(raw) {
   const list = Array.isArray(raw) ? raw : [];
@@ -2289,6 +2326,7 @@ export function mergeShot(raw, index) {
     // 台词与画面文字（官方 §5.4／§5.5）与视觉保留四档：老状态没有这些键 → 走默认值。
     dialogue: mergeDialogue(raw?.dialogue),
     visible_text: mergeVisibleText(raw?.visible_text),
+    inline_blocks: mergeInlineBlocks(raw?.inline_blocks),
     visual_markers: mergeVisualMarkers(raw?.visual_markers),
     director_draft: String(raw?.director_draft ?? ""),
     assets: mergedAssets,
@@ -2804,16 +2842,125 @@ export function mentionFragment(input) {
   return { start: cursor - whole.length, end: cursor, query: whole.slice(1) };
 }
 
+/* ------------------------------------------------------------------------ */
+/* 内联块：提示词正文里的台词块与画面文字块                                */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * 内联块的种类标签。
+ *
+ * 与后端 `control_desk_dialogue.BLOCK_KIND_LABELS` **逐字一致**：
+ * 界面上的「台词」「文字」就是正文里定界符写的那两个字。
+ */
+export const INLINE_BLOCK_LABELS = { dialogue: "台词", visible_text: "文字" };
+
+/** 开定界符：与后端 `control_desk_dialogue._RE_BLOCK_OPEN` **同一条正则**。 */
+const INLINE_BLOCK_OPEN_PATTERN = "«(台词|文字):([A-Za-z0-9_]+)»";
+/** 闭定界符：与后端 `control_desk_dialogue._RE_BLOCK_CLOSE` **同一条正则**。 */
+const INLINE_BLOCK_CLOSE_PATTERN = "«/(台词|文字)»";
+
+/** 块的开定界符（用户看不见）：镜像层把它画成透明，只占宽不显形。 */
+export function inlineBlockMarker(kind, id) {
+  const label = INLINE_BLOCK_LABELS[kind] ?? "台词";
+  return `«${label}:${id}»`;
+}
+
+/** 块的闭定界符（用户看不见）。 */
+export function inlineBlockEndMarker(kind) {
+  const label = INLINE_BLOCK_LABELS[kind] ?? "台词";
+  return `«/${label}»`;
+}
+
+/**
+ * 扫描正文里的内联块区间 `[start, end)`。
+ *
+ * 规则与运行期（Python `control_desk_dialogue.scan_inline_blocks`）**完全一致**：
+ *   · 开定界符 `«台词:d1»` / `«文字:v1»`；
+ *   · 闭定界符必须**同一种** `«/台词»` / `«/文字»`；
+ *   · 定界符不成对 → 这段**退回纯文本**（不当作块，也不报错）。
+ *
+ * 高亮渲染、点击命中、复制剥离三处必须用同一套边界 ——
+ * 否则会出现「界面上是一整块、内核按另一个边界切」的静默不一致。
+ *
+ * @param {string} text 文本
+ * @returns {Array<{kind:string,id:string,start:number,end:number,content_start:number,content_end:number,content:string}>}
+ */
+export function scanInlineBlocks(text) {
+  const source = String(text ?? "");
+  const open = new RegExp(INLINE_BLOCK_OPEN_PATTERN, "g");
+  const close = new RegExp(INLINE_BLOCK_CLOSE_PATTERN, "g");
+  const blocks = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    const opened = open.exec(source);
+    if (!opened) break;
+    const label = opened[1];
+    /* 闭定界符必须同种：往后找第一个同标签的。 */
+    close.lastIndex = opened.index + opened[0].length;
+    let matched = null;
+    let candidate = close.exec(source);
+    while (candidate) {
+      if (candidate[1] === label) {
+        matched = candidate;
+        break;
+      }
+      candidate = close.exec(source);
+    }
+    if (!matched) {
+      /* 不成对：跳过这个开定界符，继续找后面的块。 */
+      cursor = opened.index + opened[0].length;
+      open.lastIndex = cursor;
+      continue;
+    }
+    const contentStart = opened.index + opened[0].length;
+    const contentEnd = matched.index;
+    blocks.push({
+      kind: label === "文字" ? "visible_text" : "dialogue",
+      id: opened[2],
+      start: opened.index,
+      end: matched.index + matched[0].length,
+      content_start: contentStart,
+      content_end: contentEnd,
+      content: source.slice(contentStart, contentEnd),
+    });
+    cursor = matched.index + matched[0].length;
+    open.lastIndex = cursor;
+  }
+  return blocks;
+}
+
+/** 复制到剪贴板时把定界符剥掉：用户复制的是台词原文，不是内部标记。 */
+export function stripInlineBlockMarkers(text) {
+  return String(text ?? "").replace(/«[^»]*»?/g, "");
+}
+
 export function renderMentionHighlight(input, overlay, mentions) {
   const text = input.value;
   const sorted = [...mentions].sort((a, b) => String(b.alias).length - String(a.alias).length);
+  /* 内联块：定界符画成透明（占宽不显形），内容画成整块带底色的 chip。 */
+  const blocks = scanInlineBlocks(text);
   overlay.replaceChildren();
   let cursor = 0;
+  let blockIndex = 0;
+  const nextBlockStart = () => (blockIndex < blocks.length ? blocks[blockIndex].start : Infinity);
   while (cursor < text.length) {
+    const block = blocks[blockIndex];
+    if (block && block.start === cursor) {
+      overlay.append(el("span", "h3sd-block-delim", text.slice(block.start, block.content_start)));
+      overlay.append(
+        el("span", `h3sd-block-chip h3sd-block-${block.kind}`, text.slice(block.content_start, block.content_end)),
+      );
+      overlay.append(el("span", "h3sd-block-delim", text.slice(block.content_end, block.end)));
+      cursor = block.end;
+      blockIndex += 1;
+      continue;
+    }
     if (text[cursor] !== "@") {
       const next = text.indexOf("@", cursor);
-      overlay.append(document.createTextNode(text.slice(cursor, next < 0 ? text.length : next)));
-      cursor = next < 0 ? text.length : next;
+      /* 普通文本不能跨过块：下一个块的开头就是它的终点。 */
+      const stop = Math.min(next < 0 ? text.length : next, nextBlockStart());
+      overlay.append(document.createTextNode(text.slice(cursor, stop)));
+      cursor = stop;
       continue;
     }
     const mention = sorted.find((candidate) => text.startsWith(candidate.alias, cursor));
@@ -2959,6 +3106,8 @@ export function promptBox({
   candidates = () => [],
   onChange = null,
   onCommit = null,
+  /* 点块回调：命中内联块时把块交出去，让上层弹参数浮层。 */
+  onBlockClick = null,
   compact = false,
   autoGrow = true,
   rows = 1,
@@ -3095,6 +3244,40 @@ export function promptBox({
     return true;
   };
 
+  /**
+   * 点块：光标落在块里（内容或定界符）→ 回调，让上层弹参数浮层。
+   *
+   * 命中用**光标位置**而不是鼠标坐标：镜像层是 pointer-events:none，
+   * 点击落在 textarea 上，浏览器已经把光标放到点中的那个字旁边了 ——
+   * 直接用光标位置，天然跟「块在哪几个字之间」对齐。
+   */
+  const handleBlockClick = (event) => {
+    if (!onBlockClick) return;
+    const caret = input.selectionStart ?? 0;
+    const blocks = scanInlineBlocks(input.value);
+    const inContent = blocks.find(
+      (block) => caret >= block.content_start && caret <= block.content_end,
+    );
+    const target =
+      inContent || blocks.find((block) => caret >= block.start && caret < block.end);
+    if (!target) return;
+    onBlockClick(target, { event, input });
+  };
+
+  /**
+   * 在光标处插入一段文字（内联块的定界符就是这么插进去的）。
+   * 返回插入后光标应该落在的位置（相对新文本的偏移）。
+   */
+  const insertAtCaret = (text, caretOffset = null) => {
+    const caret = input.selectionStart ?? input.value.length;
+    input.value = `${input.value.slice(0, caret)}${text}${input.value.slice(caret)}`;
+    const next = caret + (caretOffset === null ? text.length : caretOffset);
+    onChange?.(input.value);
+    refresh();
+    onCommit?.();
+    return next;
+  };
+
   const renderMenu = () => {
     const fragment = mentionFragment(input);
     if (!fragment) {
@@ -3176,6 +3359,18 @@ export function promptBox({
     renderMenu();
   });
   input.addEventListener("scroll", syncScroll);
+  input.addEventListener("click", handleBlockClick);
+  /* 复制：把定界符剥掉 —— 用户复制的是台词原文，不是内部标记。 */
+  input.addEventListener("copy", (event) => {
+    const clipboard = event.clipboardData;
+    if (!clipboard) return;
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    const selected = input.value.slice(start, end);
+    if (!selected.includes("«") && !selected.includes("»")) return;
+    clipboard.setData("text/plain", stripInlineBlockMarkers(selected));
+    event.preventDefault();
+  });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") popup.hide();
     if (event.key === "Backspace" || event.key === "Delete") deleteMentionBlock(event);
@@ -3214,7 +3409,7 @@ export function promptBox({
     }).observe(input);
   }
   refresh();
-  return { wrap, input, refresh, renderMenu };
+  return { wrap, input, refresh, renderMenu, insertAtCaret };
 }
 
 /**
@@ -3332,6 +3527,8 @@ export function promptRowBox({
   candidates = () => [],
   onChange = null,
   onCommit = null,
+  /* 点块回调：命中内联块时把块交出去。 */
+  onBlockClick = null,
 } = {}) {
   const wrap = el("div", "h3sd-prompt-rows");
   const list = el("div", "h3sd-prompt-row-list");
@@ -3345,6 +3542,10 @@ export function promptRowBox({
     }));
   /** 每行的 DOM 引用：改时间时只改数值，不重建整张表（否则光标会丢）。 */
   const rowNodes = [];
+  /** 每个输入框的句柄：插入内联块时要找到「光标现在在哪一行」。 */
+  const rowBoxes = [];
+  /** 最后被点过的那一行：插入块时插到这一行里。 */
+  let focusedBox = null;
 
   const clamp = (value) => Math.min(max, Math.max(0, roundSeconds(Number(value) || 0)));
   const emit = () => onChange?.(local.map((row) => ({ ...row })));
@@ -3410,6 +3611,7 @@ export function promptRowBox({
   function renderRows() {
     list.replaceChildren();
     rowNodes.length = 0;
+    rowBoxes.length = 0;
     local.forEach((row, index) => {
       const box = promptBox({
         value: row.text,
@@ -3421,7 +3623,12 @@ export function promptRowBox({
           emit();
         },
         onCommit,
+        onBlockClick,
       });
+      box.input.addEventListener("focus", () => {
+        focusedBox = box;
+      });
+      rowBoxes.push(box);
       // 与台词行、画面可见文字行**同一套**行控件（动作与文案完全一致）。
       const built = timedLineRow({
         start: row.start,
@@ -3454,8 +3661,24 @@ export function promptRowBox({
     });
   }
 
+  /**
+   * 插入一个内联块：定界符插进当前聚焦的那一行，光标落在两个定界符之间。
+   *
+   * 没有聚焦的行就插到**最后一行**的末尾（总得有个地方插）。
+   */
+  const insertBlock = (kind, blockId) => {
+    const box = focusedBox || rowBoxes[rowBoxes.length - 1];
+    if (!box) return null;
+    const open = inlineBlockMarker(kind, blockId);
+    const close = inlineBlockEndMarker(kind);
+    const caret = box.insertAtCaret(open + close, open.length);
+    box.input.focus({ preventScroll: true });
+    box.input.setSelectionRange(caret, caret);
+    return { kind, id: blockId };
+  };
+
   renderRows();
-  return { wrap, refresh: refreshNumbers };
+  return { wrap, refresh: refreshNumbers, insertBlock };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -4007,7 +4230,7 @@ export function openProgressDialog({ title = "处理中…", note = "" } = {}) {
  * 抽屉开合状态：**按分镜分组**记。
  *
  * 抽屉每次重绘都会被重建（renderEditor 走 replaceChildren），open 属性回到代码里
- * 写死的默认值 —— 于是「声音与配乐」改个参数就自己关上了。这里把用户的开合记下来，
+ * 写死的默认值 —— 于是「背景声与配乐」改个参数就自己关上了。这里把用户的开合记下来，
  * 重建时还原；每个分镜各记一份，互不影响。
  */
 const drawerOpenByShot = new Map();
