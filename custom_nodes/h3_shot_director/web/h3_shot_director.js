@@ -30,8 +30,8 @@ import {
   MEDIA_ACCEPT,
   MIN_CONTEXT_REDRAW,
   MODES,
-  MODEL_COMPONENT_FIELDS,
   N_GRIDS,
+  MODEL_COMPONENT_FIELDS,
   PENDING_PROJECT_LABEL,
   PROJECT_DIRNAME,
   REFERENCE_QUALITIES,
@@ -184,6 +184,7 @@ const REF_HINTS = {
   shotPrompt:
     "描述要生成的内容（含画面、运镜、音频；MiniMax H3 无反向提示词）。" +
     "台词块／画面文字块：光标在块里时按 Esc 退出块输入（→ ← 在块边界也能一次跳出）；" +
+    "块里按退格＝删掉整个块（连看不见的定界符一起删，不用一个字符一个字符地啃）；" +
     "选中正文点「＋台词」／「＋画面文字」，选中的文字就直接变成块。",
 };
 
@@ -1204,7 +1205,7 @@ function openWorkbench(node, state, refreshEntry) {
    * 不挂这个钩子，传完声音素材后抽屉会一直停在打开那一刻，看着像「没反应」。
    */
   let soundAudioRefresh = null;
-  /**「视觉保留」抽屉依赖左栏素材（主体行 / 参考图行 / 参考视频行），素材一改就要重绘。 */
+  /**「视觉参考设定」抽屉依赖左栏素材（主体行 / 参考图行 / 参考视频行），素材一改就要重绘。 */
   let visualMarksRefresh = null;
 
   const page = el("div", "h3sd-page");
@@ -2939,6 +2940,8 @@ function openWorkbench(node, state, refreshEntry) {
       : (current.inline_blocks = []);
     /** 块的参数浮层现在开着没有：开浮层会让输入框瞬时失焦，这时不能把提示清掉。 */
     let blockPanelOpen = false;
+    /** 当前开着的块浮层的关闭函数：块被删掉时顺手把它关掉。 */
+    let closeBlockPanel = null;
     /** 取块的参数；没有就建一份默认值（绝不报错）。 */
     const blockParams = (id, kind) => {
       let item = inlineBlocks.find((entry) => String(entry?.id ?? "") === String(id));
@@ -3196,11 +3199,13 @@ function openWorkbench(node, state, refreshEntry) {
       };
       const close = () => {
         blockPanelOpen = false;
+        closeBlockPanel = null;
         document.removeEventListener("mousedown", onOutside, true);
         document.removeEventListener("keydown", onKey, true);
         window.removeEventListener("resize", place);
         panel.remove();
       };
+      closeBlockPanel = close;
       editor.appendChild(panel);
       place();
       document.addEventListener("mousedown", onOutside, true);
@@ -3251,9 +3256,10 @@ function openWorkbench(node, state, refreshEntry) {
       onCommit: save,
       onBlockClick: (block, detail) => openBlockPanel(block, detail),
       /* 光标进出块：提示行告诉用户「怎么退出块输入」。 */
-      onActiveBlock: (block) => {
-        /* 浮层打开会让输入框瞬时失焦：这时别把提示清掉（提示要留着教用户怎么退出）。 */
-        if (!block && blockPanelOpen) return;
+      onActiveBlock: (block, detail) => {
+        /* 浮层打开会让输入框瞬时失焦：这一次别把提示清掉（提示要留着教用户怎么退出）。
+           光标真动的时候（点、按键、删块之后）还是要如实更新。 */
+        if (!block && detail?.reason === "blur" && blockPanelOpen) return;
         blockHintText = block
           ? `当前在${BLOCK_HINT_LABELS[block.kind] ?? "块"}内 · Esc 退出块输入`
           : "";
@@ -3261,6 +3267,15 @@ function openWorkbench(node, state, refreshEntry) {
       },
       /* 参数表里已占用的 id：新块不能重号（参数按 id 绑定）。 */
       reservedBlockIds: () => inlineBlocks.map((entry) => String(entry?.id ?? "")),
+      /* 块被删掉：参数条目一并摘掉（不然会留下没有正文的孤儿条目）。 */
+      onRemoveBlock: (id) => {
+        const at = inlineBlocks.findIndex(
+          (entry) => String(entry?.id ?? "") === String(id ?? ""),
+        );
+        if (at >= 0) inlineBlocks.splice(at, 1);
+        /* 块没了，浮层也就没有对应的块了：顺手关掉。 */
+        closeBlockPanel?.();
+      },
     });
     editor.append(shotBox.wrap);
     // 插入块：插进当前聚焦的那一行（没聚焦就插最后一行），光标落在定界符之间。
@@ -3648,7 +3663,8 @@ function openWorkbench(node, state, refreshEntry) {
     otherDrawer.append(otherGrid);
 
     const styleDrawer = el("details", "h3sd-drawer");
-    styleDrawer.append(el("summary", "", "宫格（高级）"));
+    // 标题里的「（高级）」四个字按用户要求去掉：就叫「宫格」。
+    styleDrawer.append(el("summary", "", "宫格"));
     bindDrawer(styleDrawer, { key: "style", defaultOpen: false, shotId: current.id });
     const styleGrid = el("div", "h3sd-drawer-grid");
     styleGrid.append(
@@ -3695,7 +3711,7 @@ function openWorkbench(node, state, refreshEntry) {
     // 抽屉 D 段「参考声音」逐路四档的做法 —— 连行结构与样式类都用同一套，
     // 两处看上去必须一模一样。
     const visualDrawer = el("details", "h3sd-drawer");
-    visualDrawer.append(el("summary", "", "视觉保留"));
+    visualDrawer.append(el("summary", "", "视觉参考设定"));
     bindDrawer(visualDrawer, { key: "visual", defaultOpen: false, shotId: current.id });
     const visualGrid = el("div", "h3sd-drawer-grid");
     const visualMarkRows = el("div", "h3sd-audio-marks h3sd-span-all");
@@ -3779,7 +3795,7 @@ function openWorkbench(node, state, refreshEntry) {
       }
     };
     visualGrid.append(
-      field("视觉保留", visualMarkRows, {
+      field("视觉参考设定", visualMarkRows, {
         hint:
           "官方视觉保留四档：完全保留 fully_preserved / 部分保留 partially_preserved / " +
           "特征迁移 attribute_transfer / 弱参考 weak_reference。\n" +

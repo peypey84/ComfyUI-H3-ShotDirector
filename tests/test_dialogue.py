@@ -390,7 +390,9 @@ def test_the_workbench_has_no_creation_style_dropdown():
     assert "INPUT_STYLES" not in COMMON_JS, "前端的创作方式词表要下线"
     assert "INPUT_STYLES" not in MAIN_JS, "主界面还在用创作方式下拉"
     assert 'field("创作方式"' not in MAIN_JS, "工作台不该再有创作方式下拉"
-    assert "宫格（高级）" in MAIN_JS, "抽屉要改名为「宫格（高级）」"
+    # 2026-11-29：抽屉名里的「（高级）」四个字按用户要求去掉，就叫「宫格」（抽屉本身留着）。
+    assert 'el("summary", "", "宫格")' in MAIN_JS, "抽屉要叫「宫格」"
+    assert "宫格（高级）" not in MAIN_JS, "旧名「宫格（高级）」要下线"
 
 
 def test_the_workbench_always_uses_the_timeline_mode():

@@ -3309,6 +3309,8 @@ export function promptBox({
   onBlockClick = null,
   /* 光标进出块时上报（上层据此提示「Esc 退出块输入」）。 */
   onBlockFocus = null,
+  /* 块被删掉时上报（上层据此把参数条目一并摘掉）。 */
+  onBlockRemoved = null,
   compact = false,
   autoGrow = true,
   rows = 1,
@@ -3430,11 +3432,47 @@ export function promptBox({
     if (!target) return false;
     event.preventDefault();
     input.value = `${input.value.slice(0, target.start)}${input.value.slice(target.end)}`;
+    /* 参数条目一并摘掉：不然会留下没有正文的孤儿条目。 */
+    onBlockRemoved?.(target.id, target.kind);
     onChange?.(input.value);
     refresh();
     onCommit?.();
     input.focus({ preventScroll: true });
     input.setSelectionRange(target.start, target.start);
+    reportBlockFocus();
+    return true;
+  };
+
+  /**
+   * 退格／删除键：**一次**删掉整个内联块。
+   *
+   * 块的定界符是零宽的：光标在块里按退格，浏览器本来要一个字一个字删，
+   * 删完内容还得再按 5 次去啃那些**看不见**的定界符 —— 用户根本删不掉一个块。
+   * 现在：光标在块里（**没有选区**）按退格或删除键 → 整块一起没。
+   *
+   * 有选区时不动手：用户是在改字，选中什么删什么（改字仍然一个字符一个字符来）。
+   *
+   * @returns {boolean} 这次是否真的删掉了一整块
+   */
+  const deleteInlineBlock = (event) => {
+    const blocks = scanInlineBlocks(input.value);
+    if (!blocks.length) return false;
+    const caret = input.selectionStart ?? 0;
+    const anchor = input.selectionEnd ?? caret;
+    if (anchor !== caret) return false;
+    const target = blocks.find(
+      (block) => caret >= block.content_start && caret <= block.content_end,
+    );
+    if (!target) return false;
+    event.preventDefault();
+    input.value = `${input.value.slice(0, target.start)}${input.value.slice(target.end)}`;
+    onBlockRemoved?.(target.id, target.kind);
+    onChange?.(input.value);
+    refresh();
+    onCommit?.();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(target.start, target.start);
+    reportBlockFocus();
     return true;
   };
 
@@ -3511,10 +3549,16 @@ export function promptBox({
     return block ?? null;
   };
 
-  /** 把「光标现在在哪个块」报给上层（上层据此提示「Esc 退出块输入」）。 */
+  /**
+   * 把「光标现在在哪个块」报给上层（上层据此提示「Esc 退出块输入」）。
+   *
+   * reason 区分两件事：
+   *   · caret —— 光标动了（点、按键、删块之后）；
+   *   · blur —— 输入框失焦（弹参数浮层时也会瞬时失焦，那一次别当真）。
+   */
   const reportBlockFocus = () => {
     if (!onBlockFocus) return;
-    onBlockFocus(blockAtCaret(), { input });
+    onBlockFocus(blockAtCaret(), { input, reason: "caret" });
   };
 
   /**
@@ -3719,7 +3763,10 @@ export function promptBox({
     }
     if (event.key === "Backspace" || event.key === "Delete") {
       if (deleteEmptyInlineBlock(event)) return;
-      deleteMentionBlock(event);
+      /* @ 提及是更小的单位：块里套着 @ 时，删的是 @，不是整个块。 */
+      if (deleteMentionBlock(event)) return;
+      /* 块里按退格＝删掉整个块（一次删干净，不用去啃看不见的定界符）。 */
+      deleteInlineBlock(event);
     }
   });
   /* 双击整块选中：先选中，再按一次退格就整块删掉。 */
@@ -3739,7 +3786,7 @@ export function promptBox({
    */
   input.addEventListener("blur", () => {
     popup.hide();
-    onBlockFocus?.(null, { input });
+    onBlockFocus?.(null, { input, reason: "blur" });
   });
   // 用户拖 textarea 下沿改高度、或滚动条出现导致可用宽度变化时，镜像层要重新对齐
   if (typeof ResizeObserver !== "undefined") {
@@ -3883,6 +3930,8 @@ export function promptRowBox({
   onActiveBlock = null,
   /* 参数表里已占用的块 id：新块不能重号（参数按 id 绑定，重号会串位）。 */
   reservedBlockIds = () => [],
+  /* 块被删掉时上报（上层据此把参数条目一并摘掉）。 */
+  onRemoveBlock = null,
 } = {}) {
   const wrap = el("div", "h3sd-prompt-rows");
   const list = el("div", "h3sd-prompt-row-list");
@@ -3979,6 +4028,7 @@ export function promptRowBox({
         onCommit,
         onBlockClick,
         onBlockFocus: (block, detail) => onActiveBlock?.(block, detail),
+        onBlockRemoved: (id, kind) => onRemoveBlock?.(id, kind),
       });
       box.input.addEventListener("focus", () => {
         focusedBox = box;

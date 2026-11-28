@@ -223,6 +223,37 @@ try {
   const crossResult = crossBox.insertBlock("dialogue");
   const crossAfter = crossInput.value;
 
+  // 11) 退格一次删掉整个块：零宽定界符不用一个一个啃。
+  let removedId = null;
+  const delBox = common.promptBox({
+    value: LEAD + OPEN + TEXT + CLOSE,
+    onChange(){}, onCommit(){},
+    onBlockRemoved(id){ removedId = id; },
+  });
+  document.body.prepend(delBox.wrap);
+  const delInput = delBox.wrap.querySelector("textarea");
+  const delCaret = LEAD.length + OPEN.length + 2;
+  delInput.focus();
+  delInput.setSelectionRange(delCaret, delCaret);
+  delInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+  const afterDelete = delInput.value;
+  const deleteBlocks = common.scanInlineBlocks(afterDelete);
+  const deletedId = removedId;
+
+  // 有选区时不动手：用户是在改字，选中什么删什么。
+  let removedId2 = null;
+  const selBox = common.promptBox({
+    value: LEAD + OPEN + TEXT + CLOSE,
+    onChange(){}, onCommit(){},
+    onBlockRemoved(id){ removedId2 = id; },
+  });
+  document.body.prepend(selBox.wrap);
+  const selInput = selBox.wrap.querySelector("textarea");
+  selInput.focus();
+  selInput.setSelectionRange(LEAD.length + OPEN.length, LEAD.length + OPEN.length + 2);
+  selInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true, cancelable: true }));
+  const afterSelect = selInput.value;
+
   out.textContent = JSON.stringify({
     markerMatchesBackend: OPEN === M.open && CLOSE === M.close && OPEN_TEXT === M.openText,
     sameChars: overlay.textContent === full,
@@ -279,6 +310,11 @@ try {
     convContent: convBlocks[0] ? convBlocks[0].content : null,
     crossAction: crossResult ? crossResult.action : null,
     crossUnchanged: crossBefore === crossAfter,
+    afterDelete: afterDelete,
+    deleteCount: deleteBlocks.length,
+    deletedId: deletedId,
+    afterSelect: afterSelect,
+    removedId2: removedId2,
   });
 } catch (e) {
   out.textContent = "ERR " + ((e && e.stack) || e);
@@ -491,6 +527,21 @@ def main() -> int:
         "选区跨到块上时没有拦住：%s" % result["crossAction"]
     )
     assert result["crossUnchanged"], "选区跨到块上时正文被改了"
+    assert result["deleteCount"] == 0, (
+        "退格没有一次删掉整个块（还在啃看不见的定界符）：%r" % result["afterDelete"]
+    )
+    assert result["afterDelete"] == LEAD, (
+        "退格后剩下的正文不对：%r" % result["afterDelete"]
+    )
+    assert result["deletedId"] == "d1", (
+        "删块时没有上报块的 id：%s" % result["deletedId"]
+    )
+    assert result["afterSelect"] == LEAD + EXPECTED_OPEN + TEXT + EXPECTED_CLOSE, (
+        "有选区时不该动整个块：%r" % result["afterSelect"]
+    )
+    assert result["removedId2"] is None, (
+        "有选区时不该报删块：%s" % result["removedId2"]
+    )
     print("[OK] 前后端定界符编码逐字一致（零宽 %d 字符）" % len(EXPECTED_OPEN))
     print("[OK] 镜像层与输入框字符完全一致（%d 字，光标不错位）" % result["valueLen"])
     print("[OK] 块前面不留空白：%.2f px" % result["gap"])
@@ -504,6 +555,8 @@ def main() -> int:
     print("[OK] ＋台词把选中的正文变成台词块：%s" % result["wrapContent"])
     print("[OK] 选区落在已有块里 → 改块种类，不套块（%s → %s）" % (result["convPreviousId"], result["convId"]))
     print("[OK] 选区跨到定界符上 → 拦下不套块")
+    print("[OK] 退格一次删掉整个块（零宽定界符不用一个一个啃）")
+    print("[OK] 有选区时不动块：改字仍然按字符来")
     return 0
 
 

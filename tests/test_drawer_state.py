@@ -7,7 +7,7 @@
 这一组钉住：
 
 1. 八个抽屉都有稳定的键，并且都经 bindDrawer 绑定（toggle 事件记住开合）；
-   （2026-11-28 新增「视觉保留」抽屉；第 48 节取消「台词与画面文字」抽屉 ——
+   （2026-11-28 新增「视觉参考设定」抽屉；第 48 节取消「台词与画面文字」抽屉 ——
    台词与画面文字改成写在提示词正文里的内联块。）
 2. 重建时按记住的状态还原，而不是回到默认值；
 3. 状态**按分镜独立**：每个分镜各记一份；「全局参数」是全局抽屉，单独一份；
@@ -92,6 +92,27 @@ def test_the_defaults_do_not_change():
     assert re.search(r"globalDrawer\.open\s*=\s*true", main), "全局参数必须默认展开"
     for key in ("preview", "sound", "negative", "style", "visual"):
         assert re.search(rf'key: "{key}", defaultOpen: false', main), f"抽屉 {key} 默认应当是收起的"
+
+def test_the_visual_drawer_is_renamed():
+    """「视觉保留」抽屉改名成「视觉参考设定」（用户要求）。"""
+
+    main = _read("h3_shot_director.js")
+    assert 'el("summary", "", "视觉参考设定")' in main, "抽屉标题必须是「视觉参考设定」"
+    assert 'el("summary", "", "视觉保留")' not in main, "旧标题「视觉保留」要下线"
+    # 官方叫法只留在说明文字里（官方口径与项目口径分开）。
+    assert "官方视觉保留四档" in main, "官方口径要留在提示里"
+
+
+def test_the_grid_drawer_title_drops_the_advanced_suffix():
+    """宫格抽屉留着，只把标题里的「（高级）」四个字去掉。"""
+
+    main = _read("h3_shot_director.js")
+    assert 'el("summary", "", "宫格")' in main, "抽屉标题要叫「宫格」"
+    assert "宫格（高级）" not in main, "旧标题「宫格（高级）」要下线"
+    assert "N_GRIDS" in main, "宫格选项还得在（抽屉没删）"
+    assert "GRID_ORDERS" in main, "宫格顺序还得在（抽屉没删）"
+    assert 'key: "style"' in main, "宫格抽屉的键要留着"
+
 
 def test_the_open_intent_is_recorded_synchronously():
     """点 summary 的意图必须**同步**记下来，不能只等 toggle 事件。
