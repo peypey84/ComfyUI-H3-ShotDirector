@@ -60,15 +60,19 @@ def test_mute_writes_na_for_soundscape_and_music():
     assert inputs["non_diegetic_music"] == "N/A"
 
 
-def test_source_keeps_soundscape_and_music():
-    """``source`` 下提示词要保留声景/配乐：回退成生成声音时仍然需要它。"""
+def test_source_does_not_read_the_hidden_sound_fields():
+    """``source`` 下不读用户填的声景/配乐。
+
+    成片音轨被整条替换，这两个框在界面上也不显示；提示词的两段改由系统按
+    ``<Audio N>`` 写复制关系句（见 test_sound_modes）。这里只钉住「不读旧输入」。
+    """
 
     state = _state(audio_mode=st.AUDIO_MODE_SOURCE)
     state["shots"][0]["sound"] = {"environment": "雨声", "music": "鼓点"}
     config = st.resolve_shot_config(state, state["shots"][0])
     inputs = prompt.build_director_inputs({"index": 1, "input_style": "natural"}, config)
-    assert inputs["overall_soundscape"] == "雨声"
-    assert inputs["non_diegetic_music"] == "鼓点"
+    assert inputs["overall_soundscape"] == ""
+    assert inputs["non_diegetic_music"] == ""
 
 
 def test_audio_mode_labels_cover_three_states():

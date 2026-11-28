@@ -2,7 +2,7 @@
 
 所有路由都挂在 ``/h3sd/`` 前缀下，只服务本机界面：
 
-* ``/h3sd/materials/*``  参考素材的目录浏览、批量导入与服务器副本删除；
+* ``/h3sd/materials/*``  参考素材的目录浏览、批量导入、分片上传与服务器副本删除；
 * ``/h3sd/library/*``    成片库的列表、重建索引与删除；
 * ``/h3sd/model-info``   本次运行会用到的模型文件清单（只读）；
 * ``/h3sd/prompt-preview`` 某一镜的提示词拼接预览（只读）。
@@ -27,6 +27,8 @@ from . import control_desk_prompt as prompt
 from . import control_desk_projects as projects
 from . import control_desk_upload as uploads
 from . import control_desk_state as desk_state
+from . import h3_official_vocab as vocab
+from .core import UNSPECIFIED_CHOICE
 from .brand import (
     IMPORT_SUBDIR,
     NODE_PREFIX,
@@ -47,6 +49,13 @@ ROUTE_PREFIX = "/h3sd"
 #: 目录名、品牌名、枚举值都从这里走，前端不再自己写死一份——
 #: 分发到别的机器、改了品牌名，界面上的文案会自己跟上。
 META_SCHEMA = "h3sd-h3/meta-v1.0"
+
+#: 镜头参数下拉的首项「不指定」。官方口径是「不写即省略」，所以它不是官方词表里的值。
+_UNSPECIFIED_OPTION = {
+    "value": UNSPECIFIED_CHOICE,
+    "label": UNSPECIFIED_CHOICE,
+    "zh": UNSPECIFIED_CHOICE,
+}
 
 
 def _meta_payload() -> dict[str, Any]:
@@ -72,8 +81,19 @@ def _meta_payload() -> dict[str, Any]:
         # 不能另起一个「界面版本」：前端会把它当成状态 schema 存进项目，
         # 与后端对不上就会在解析时被拒（"不支持的总控台状态版本"）。
         "ui_schema": desk_state.CONTROL_DESK_SCHEMA,
-        "usage_buckets": list(desk_state.USAGE_BUCKETS),
-        "usage_bucket_labels": dict(desk_state.USAGE_BUCKET_LABELS),
+        "subject_categories": list(vocab.subject_category_option_labels()),
+        # 镜头设定抽屉的四个下拉：值＝官方词，标签＝「中文 · 官方英文」。
+        # 词表只存在于 h3_official_vocab.py，前端不写第二份（只留同内容兜底）。
+        # 首项固定「自动/未指定」＝不指定（官方口径：不写即省略）。
+        "camera_options": {
+            "shot_size": [_UNSPECIFIED_OPTION, *vocab.shot_size_option_labels()],
+            "motion": [_UNSPECIFIED_OPTION, *vocab.motion_option_labels()],
+            "amplitude": [_UNSPECIFIED_OPTION, *vocab.amplitude_option_labels()],
+            "speed": [_UNSPECIFIED_OPTION, *vocab.speed_option_labels()],
+        },
+        # 音频保留四档（「参考声音」抽屉里逐路可改）与跨切镜音频延续四短语。
+        "retention_audio": list(vocab.retention_option_labels("audio")),
+        "continuity_phrases": list(vocab.continuity_option_labels()),
         "audio_modes": list(desk_state.AUDIO_MODES),
         "audio_mode_labels": dict(desk_state.AUDIO_MODE_LABELS),
         "continuity_modes": list(desk_state.CONTINUITY_MODES),
@@ -164,6 +184,78 @@ def _register(routes: Any) -> None:
         result = materials.delete_input_files(files, root=str(payload.get("root") or ""))
         status = 200 if not result["failed"] else 207
         return _json({"ok": not result["failed"], **result}, status=status)
+
+    @routes.post(f"{ROUTE_PREFIX}/materials/upload-chunk")
+    async def upload_material_chunk(request: web.Request):
+        """分片上传素材。
+
+        服务端的请求体上限是 ``--max-upload-size``（默认 100MB），整包 POST
+        会在到达路由之前就被掐掉，返回 413 —— 大视频一个都传不上去。
+        所以大文件改走这里：一片一片传到本机临时目录，全部到齐后前端拿 token
+        去调提交接口。
+        """
+
+        try:
+            offset = int(request.query.get("offset", "0") or 0)
+            total = int(request.query.get("total", "0") or 0)
+        except ValueError:
+            return _json({"ok": False, "error": "offset 与 total 必须是数字"}, status=400)
+        name = request.query.get("name", "")
+        data = await request.read()
+        try:
+            uploads.sweep_stale()
+            result = uploads.append_chunk(
+                request.query.get("token", ""),
+                offset,
+                total,
+                name,
+                data,
+            )
+        except ValueError as error:
+            return _json({"ok": False, "error": str(error)}, status=400)
+        return _json({"ok": True, **result})
+
+    @routes.post(f"{ROUTE_PREFIX}/materials/upload-commit")
+    async def commit_material_upload(request: web.Request):
+        """把分片传完的暂存文件搬进输入目录。
+
+        先核对「已收字节 == 声明的总长度」：对不上就拒绝 —— 输入目录里
+        不能出现半截视频（那问题会被推迟到跑节点时才炸）。
+        """
+
+        payload = await _read_json(request)
+        token = str(payload.get("token") or payload.get("upload_token") or "")
+        name = str(payload.get("name") or "")
+        project = str(payload.get("project") or "")
+        try:
+            status = uploads.staged_status(token)
+        except ValueError as error:
+            return _json({"ok": False, "error": str(error)}, status=400)
+        if not status["total"]:
+            return _json(
+                {"ok": False, "error": "这次上传的信息已经不在了，请重新上传"},
+                status=400,
+            )
+        if not status["ready"]:
+            return _json(
+                {
+                    "ok": False,
+                    "error": (
+                        f"分片没传完（已收 {status['received']} / {status['total']} 字节），请重试"
+                    ),
+                },
+                status=400,
+            )
+        try:
+            filename = materials.move_into_input_dir(
+                status["path"],
+                name or status["name"],
+                project,
+            )
+        except (OSError, ValueError) as error:
+            return _json({"ok": False, "error": str(error)}, status=400)
+        uploads.discard_staged(token)
+        return _json({"ok": True, "filename": filename, "kind": materials.detect_kind(filename)})
 
     @routes.post(f"{ROUTE_PREFIX}/director-pack/export")
     async def export_director_pack(request: web.Request):

@@ -34,9 +34,11 @@ from .control_desk_prompt import build_director_inputs, preview_shot_prompt
 from .control_desk_state import (
     CONTINUITY_MODES,
     continuity_conflicts,
+    DEFAULT_SUBJECT_CATEGORY,
     default_control_desk_state,
     mode_label,
     normalise_material_pool,
+    normalise_sound_block,
     parse_control_desk_state,
     resolve_control_desk_plan,
     resolve_shot_config,
@@ -47,6 +49,7 @@ from .h3_reference_pack import (
     ROLE_CHARACTER,
     ROLE_NONE,
 )
+from .core import migrate_camera_choices
 
 
 PACK_FORMAT = "h3sd-director-pack"
@@ -288,7 +291,7 @@ def infer_usage_from_text(
 ) -> dict[str, list[str]]:
     """从成品稿的自然语言里推断每份素材的用途。
 
-    第三方导演稿没有机器可读的用途字段，用��在正文里。此时按关键词判断：
+    第三方导演稿没有机器可读的用途字段，用词在正文里。此时按关键词判断：
     讲人物/角色/脸的算「出镜人物」，讲背景/场景/构图/风格的算「参考背景」，
     讲声音/音色的算「参考背景声」。判断不出来的图片按「参考背景」处理——
     它不会锁死主体，比误判成出镜人物安全。
@@ -392,6 +395,93 @@ def _export_prompt_rows(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _export_subjects(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """导出主体清单（名称 / 类目 / 描述 / 绑定的参考图）。
+
+    主体是**逐镜**的：``pool_ids`` 指向本镜素材池里的图片，
+    导入时按包里的素材编号换成本机新分配的池 id。
+    """
+
+    subjects = shot.get("subjects")
+    if not isinstance(subjects, (list, tuple)):
+        return []
+    result: list[dict[str, Any]] = []
+    for index, subject in enumerate(subjects, start=1):
+        if not isinstance(subject, Mapping):
+            continue
+        pool_ids = [
+            str(pool_id)
+            for pool_id in (subject.get("pool_ids") or [])
+            if str(pool_id or "").strip()
+        ]
+        result.append(
+            {
+                "id": str(subject.get("id") or f"s{index}"),
+                "name": str(subject.get("name") or ""),
+                "category": str(subject.get("category") or DEFAULT_SUBJECT_CATEGORY),
+                "description": str(subject.get("description") or ""),
+                "pool_ids": pool_ids,
+            }
+        )
+    return result
+
+
+def _import_subjects(
+    group: Mapping[str, Any],
+    usage_block: Mapping[str, Any],
+    usage_tweaks: Mapping[str, Any],
+    material_map: Mapping[str, str],
+    pool_by_id: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """从导演包读回主体清单。
+
+    新包带 ``subjects``；旧包带 ``usage`` / ``usage_tweaks``，按迁移规则转成主体
+    （名称＝素材别名，描述＝旧微调提示词）——老包导入后主体照样能用。
+    """
+
+    raw = group.get("subjects")
+    if isinstance(raw, (list, tuple)):
+        subjects: list[dict[str, Any]] = []
+        for index, item in enumerate(raw, start=1):
+            if not isinstance(item, Mapping):
+                continue
+            pool_ids: list[str] = []
+            for source_id in item.get("pool_ids") or []:
+                pool_id = material_map.get(str(source_id), str(source_id))
+                if pool_id and pool_id not in pool_ids:
+                    pool_ids.append(pool_id)
+            subjects.append(
+                {
+                    "id": str(item.get("id") or f"s{index}"),
+                    "name": str(item.get("name") or ""),
+                    "category": str(item.get("category") or DEFAULT_SUBJECT_CATEGORY),
+                    "description": str(item.get("description") or ""),
+                    "pool_ids": pool_ids,
+                }
+            )
+        return subjects
+    subjects = []
+    for bucket, category in (
+        ("character", "people_animals_objects"),
+        ("background", "scenes_backgrounds_environments"),
+    ):
+        for source_id in usage_block.get(bucket) or []:
+            pool_id = material_map.get(str(source_id), str(source_id))
+            if not pool_id:
+                continue
+            entry = pool_by_id.get(pool_id) or {}
+            subjects.append(
+                {
+                    "id": f"s{len(subjects) + 1}",
+                    "name": str(entry.get("alias") or ""),
+                    "category": category,
+                    "description": str(usage_tweaks.get(str(source_id)) or ""),
+                    "pool_ids": [pool_id],
+                }
+            )
+    return subjects
 
 
 def _export_usage_tweaks(shot: Mapping[str, Any]) -> dict[str, str]:
@@ -541,7 +631,6 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
             group_files: list[dict[str, Any]] = []
             counters = {"image": 0, "video": 0, "audio": 0}
             prefixes = {"image": "Picture", "video": "Video", "audio": "Voice"}
-            usage: dict[str, list[str]] = {"character": [], "background": [], "ambient": []}
 
             references = entry.get("references") or {}
             for group in ("images", "videos", "audios"):
@@ -576,13 +665,6 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                             "alias": pool_entry["alias"],
                         }
                     )
-                    bucket = {
-                        ROLE_CHARACTER: "character",
-                        ROLE_BACKGROUND: "background",
-                        ROLE_AMBIENT: "ambient",
-                    }.get(str(item.get("role") or ""), "")
-                    if bucket and pool_entry["id"] not in usage[bucket]:
-                        usage[bucket].append(pool_entry["id"])
 
             group = {
                 "id": str(shot.get("id") or f"g{index:02d}"),
@@ -593,9 +675,12 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                 "prompt": {key: sections.get(key, "") for key in SECTION_KEYS},
                 "prompt_raw": prompt_text,
                 "prompt_rows": _export_prompt_rows(shot),
-                "usage": usage,
-                "usage_tweaks": _export_usage_tweaks(shot),
+                "subjects": _export_subjects(shot),
                 "camera": {
+                    "shot_size": str((shot.get("camera") or {}).get("shot_size") or "自动/未指定"),
+                    "movement": str((shot.get("camera") or {}).get("movement") or "自动/未指定"),
+                    "speed": str((shot.get("camera") or {}).get("speed") or "自动/未指定"),
+                    "motion_strength": str((shot.get("camera") or {}).get("motion_strength") or "自动/未指定"),
                     "movement_focus": str((shot.get("camera") or {}).get("movement_focus") or ""),
                 },
                 "continuity": _export_continuity(shot),
@@ -622,6 +707,9 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                 "sound": {
                     "environment": str((shot.get("sound") or {}).get("environment") or ""),
                     "music": str((shot.get("sound") or {}).get("music") or ""),
+                    # 「使用原声」用哪一路 ＋ 逐路音频保留四档（空串＝按角色自动）。
+                    "source_audio": str((shot.get("sound") or {}).get("source_audio") or ""),
+                    "audio_markers": list((shot.get("sound") or {}).get("audio_markers") or []),
                 },
                 "director_draft": str(shot.get("director_draft") or ""),
             }
@@ -877,11 +965,15 @@ def _shot_from_group(
     shot["negative"] = str(group.get("negative") or shot["negative"])
     shot["director_draft"] = str(raw_prompt or "")
     sound = group.get("sound") if isinstance(group.get("sound"), Mapping) else {}
-    shot["sound"] = {
-        "enabled": True,
-        "environment": str(sound.get("environment") or prompt.get("overall_soundscape") or ""),
-        "music": str(sound.get("music") or prompt.get("non_diegetic_music") or ""),
-    }
+    # 直接交给状态层的归一化：值域校验（原声轨 1–3、保留标记限四档）只写一遍。
+    shot["sound"] = normalise_sound_block(
+        {
+            "environment": str(sound.get("environment") or prompt.get("overall_soundscape") or ""),
+            "music": str(sound.get("music") or prompt.get("non_diegetic_music") or ""),
+            "source_audio": sound.get("source_audio"),
+            "audio_markers": sound.get("audio_markers"),
+        }
+    )
     duration = group.get("duration_seconds")
     if duration in (None, ""):
         duration = group.get("durationSec")
@@ -889,9 +981,19 @@ def _shot_from_group(
         shot["production"]["duration_seconds"] = float(duration) if duration else None
     except (TypeError, ValueError):
         shot["production"]["duration_seconds"] = None
-    # 运镜焦点
+    # 镜头设定：景别/运镜/运镜幅度/镜头速度/运镜焦点 五个都跟着包走。
+    # 先过官方词表迁移：别人用旧版导出的包（环绕运镜 / 轻微）也能正确落位，
+    # 不会被 _coerce_camera_choice 静默清成「自动/未指定」。
     camera = group.get("camera") if isinstance(group.get("camera"), Mapping) else {}
-    shot["camera"] = {**dict(shot.get("camera") or {}), "movement_focus": str(camera.get("movement_focus") or "")}
+    migrated = migrate_camera_choices(camera)
+    shot["camera"] = {
+        **dict(shot.get("camera") or {}),
+        "shot_size": migrated["shot_size"],
+        "movement": migrated["movement"],
+        "speed": migrated["speed"],
+        "motion_strength": migrated["motion_strength"],
+        "movement_focus": str(camera.get("movement_focus") or ""),
+    }
     # 衔接方式与段间引导参数
     continuity = group.get("continuity") if isinstance(group.get("continuity"), Mapping) else {}
     if continuity:
@@ -1241,6 +1343,14 @@ def _import_groups(
             shot_text = detailed_to_prompt_text(str(prompt.get("detailed_description") or ""))
 
         shot = _shot_from_group(group, index, merged_usage, prompt, raw_prompt, shot_text)
+        # 主体清单：新包直接读；旧包按 usage / usage_tweaks 迁移成主体。
+        shot["subjects"] = _import_subjects(
+            group,
+            usage_block,
+            group.get("usage_tweaks") if isinstance(group.get("usage_tweaks"), Mapping) else {},
+            material_map,
+            {str(entry.get("id")): entry for entry in pool},
+        )
         # 微调提示词：键是源项目的素材 id，要换成本机新分配的池 id。
         if shot.get("usage_tweaks"):
             shot["usage_tweaks"] = {

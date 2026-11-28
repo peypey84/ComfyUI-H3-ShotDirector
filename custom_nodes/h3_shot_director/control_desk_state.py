@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 try:
     from .brand import BRAND
@@ -32,6 +32,7 @@ try:
         SHOT_SIZE_CHOICES,
         CAMERA_MOVEMENT_CHOICES,
         CAMERA_SPEED_CHOICES,
+        migrate_camera_choices,
     )
 except ImportError:  # direct pure-module tests
     from core import (  # type: ignore[no-redef]
@@ -43,6 +44,7 @@ except ImportError:  # direct pure-module tests
         SHOT_SIZE_CHOICES,
         CAMERA_MOVEMENT_CHOICES,
         CAMERA_SPEED_CHOICES,
+        migrate_camera_choices,
     )
 
 try:
@@ -50,12 +52,33 @@ try:
         ROLE_AMBIENT,
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
+        normalise_source_audio,
+    select_source_audio,
     )
 except ImportError:  # direct pure-module tests
     from h3_reference_pack import (  # type: ignore[no-redef]
         ROLE_AMBIENT,
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
+        normalise_source_audio,
+    select_source_audio,
+    )
+
+try:
+    from .h3_official_vocab import (
+        AUDIO_RETENTION_MARKERS,
+        DEFAULT_SUBJECT_CATEGORY,
+        SUBJECT_CATEGORIES,
+        is_legacy_negative,
+        normalise_subject_category,
+    )
+except ImportError:  # direct pure-module tests
+    from h3_official_vocab import (  # type: ignore[no-redef]
+        AUDIO_RETENTION_MARKERS,
+        DEFAULT_SUBJECT_CATEGORY,
+        SUBJECT_CATEGORIES,
+        is_legacy_negative,
+        normalise_subject_category,
     )
 
 
@@ -126,22 +149,27 @@ IMAGE_ROLES = (
 VIDEO_ROLES = ("动作与节奏", "运镜与剪辑", "人物动作")
 AUDIO_ROLES = ("主角声线", "配角/对手声线", "旁白/第三角色声线")
 
-#: 主体参考素材的用途桶（用户显式标注）。**不再按位置自动派用途**：
-#: 旧状态里的 9 个图位 / 3 个音频位只是「放素材的地方」，用途由这些桶决定。
+#: **旧用途桶**（已下线）：只用于读旧状态时的迁移，以及旧导演包的导入。
 #:
-#: * ``character`` 出镜人物（图片）——会生成 ``<Subject N>`` 主体定义；
-#: * ``background`` 参考背景（图片）——生成背景参考声明。
+#: 用途不再由「两个固定桶」表达，而是由逐镜的**主体条目**表达：
+#: 一个主体 = 名称（身份短语）＋ 官方四类之一 ＋ 特征描述 ＋ 绑定的参考图。
 #:
-#: 未被选中的素材只占 ``<Picture N>`` / ``<Audio N>`` 编号，不产生任何用途句。
-#:
-#: **「参考背景声」已下线**（用户 2026-11-24 要求去掉）：音频素材仍可作为普通
-#: 参考素材参与生成，只是不再产生「环境声参考声明」这一句用途句。
-#: 旧状态里的 ``ambient`` 桶在解析时被忽略（内容清空），不会报错。
+#: 迁移规则见 _migrate_subjects_from_usage：character → 人/动物/物，
+#: background → 场景/背景/环境，素材的微调文本 → 主体的描述。
 USAGE_BUCKETS = ("character", "background")
 USAGE_BUCKET_LABELS = {
     "character": "参考人物",
     "background": "参考背景",
 }
+
+#: 旧桶 → 主体类目。迁移时按这个对应关系把旧用途搬进新体系。
+USAGE_BUCKET_TO_CATEGORY = {
+    "character": "people_animals_objects",
+    "background": "scenes_backgrounds_environments",
+}
+
+#: 主体条目在状态里的字段。
+SUBJECT_FIELDS = ("id", "name", "category", "description", "pool_ids")
 #: 每个桶接受哪类素材。
 USAGE_BUCKET_KINDS = {
     "character": ("image",),
@@ -230,7 +258,11 @@ REFERENCE_QUALITIES = ("match", "max")
 SHOT_STATUSES = ("pending", "queued", "done", "failed")
 MATERIAL_KINDS = ("image", "video", "audio")
 
-_DEFAULT_NEGATIVE = "人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印"
+#: 禁止项（Exclusions）的默认值：**留空**。
+#:
+#: 这一栏会整句拼进提示词的「稳定性约束」段，替用户预填等于替用户写了约束。
+#: 老版本预填过的默认串一律由 _negative() 按「未填」处理。
+_DEFAULT_NEGATIVE = ""
 _INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
@@ -249,6 +281,15 @@ def _text(value: Any, default: str = "") -> str:
     if value is None:
         return default
     return str(value)
+
+
+def _negative(value: Any, default: str = _DEFAULT_NEGATIVE) -> str:
+    """禁止项取值：老版本预填过的默认串按「未填」处理（当空）。"""
+
+    text = _text(value, default)
+    if is_legacy_negative(text):
+        return ""
+    return text
 
 
 def _mapping(value: Any) -> Mapping[str, Any]:
@@ -442,6 +483,68 @@ def _normalise_usage_tweaks(value: Any) -> dict[str, str]:
     return tweaks
 
 
+def _default_subjects() -> list[dict[str, Any]]:
+    """主体清单默认是空的（用户自己逐条添加）。"""
+
+    return []
+
+
+def _normalise_subjects(
+    value: Any,
+    pool: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """归一化逐镜的主体清单。
+
+    * **名称保留原文**——它就是提示词里的身份短语（官方 *what its label denotes*），
+      @ 引用键用规范化名（`aliasKey`），两者不混；
+    * 同名自动加 `_2` 后缀（与素材别名同一套规则），并回写状态；
+    * 类目非法回落默认类；
+    * 绑定的素材 id 只保留素材池里还在的**图片**（官方主体由参考图定义）；
+    * 空行保留（界面上还占一行），但不进提示词、不占编号。
+    """
+
+    pool_index = pool or {}
+    source = value if isinstance(value, list) else []
+    subjects: list[dict[str, Any]] = []
+    used: set[str] = set()
+    for index, item in enumerate(source, start=1):
+        if not isinstance(item, Mapping):
+            continue
+        raw_name = _text(item.get("name")).strip()
+        name = raw_name
+        if raw_name:
+            key = alias_key(raw_name)
+            candidate = key
+            suffix = 2
+            while candidate in used:
+                candidate = f"{key}_{suffix}"
+                suffix += 1
+            used.add(candidate)
+            if candidate != key:
+                name = f"{raw_name}_{suffix - 1}"
+        raw_ids = item.get("pool_ids")
+        ids = raw_ids if isinstance(raw_ids, (list, tuple)) else []
+        pool_ids: list[str] = []
+        for pool_id in ids:
+            text = _text(pool_id).strip()
+            if not text or text in pool_ids:
+                continue
+            entry = pool_index.get(text)
+            if entry is None or str(entry.get("kind") or "") != "image":
+                continue
+            pool_ids.append(text)
+        subjects.append(
+            {
+                "id": _text(item.get("id")).strip() or f"s{index}",
+                "name": name,
+                "category": normalise_subject_category(item.get("category")),
+                "description": _text(item.get("description")).strip(),
+                "pool_ids": pool_ids,
+            }
+        )
+    return subjects
+
+
 def _optional_float(value: Any) -> float | None:
     """把任意值转成 float；无法转换（或缺省）时返回 ``None``。
 
@@ -630,7 +733,8 @@ def _default_shot(index: int) -> dict[str, Any]:
             # 「引用上段」开关已取消：硬切改由「独立分镜」表达，这里恒为真。
             "reference_prev": True,
         },
-        "sound": {"enabled": True, "environment": "", "music": ""},
+        # 声音与配乐：两个官方段 + 原声轨选择 + 逐路音频保留标记。
+        "sound": {"environment": "", "music": "", "source_audio": "", "audio_markers": ["", "", ""]},
         "negative": _DEFAULT_NEGATIVE,
         "advanced_supplement": "",
         "production": {
@@ -646,11 +750,9 @@ def _default_shot(index: int) -> dict[str, Any]:
             # 逐镜声音模式覆盖：None＝跟随全局；否则 generate / source / mute。
             "audio_mode": None,
         },
-        # 主体参考素材用途（两个桶）。旧状态由 ``_migrate_usage`` 迁移过来。
-        "usage": _default_usage(),
-        # 每个素材的微调提示词：``{素材池 id: 微调文本}``。
-        # 文本追加到该素材的用途声明句里（官方 subject_definitions 段）。
-        "usage_tweaks": {},
+        # 主体清单（逐条添加）：名称（身份短语）＋ 官方四类之一 ＋ 描述 ＋ 绑定的参考图。
+        # 旧状态里的「参考人物 / 参考背景」用途桶在解析时迁移成这里的主体条目。
+        "subjects": _default_subjects(),
         # 导入来的导演稿原文（六段），导出时原样带回；新写的镜头留空。
         "director_draft": "",
         "assets": {
@@ -666,16 +768,23 @@ def _default_shot(index: int) -> dict[str, Any]:
 
 
 def _normalise_camera(value: Any) -> dict[str, str]:
+    """镜头参数：一律收成官方词，老值自动迁移。
+
+    老项目里存的是旧中文档位（缓慢推近 / 轻微 / 先慢后快 …）。``_choice`` 对
+    不认识的值是**抛错**，所以这里先过 ``migrate_camera_choices``（把旧运镜拆成
+    官方运镜＋隐含速度、旧幅度改成官方幅度），再做宫格类校验。
+    """
+
     raw = value if isinstance(value, Mapping) else {}
+    migrated = migrate_camera_choices(raw)
     return {
-        "shot_size": _choice(raw.get("shot_size"), tuple(SHOT_SIZE_CHOICES), SHOT_SIZE_CHOICES[0], "景别"),
-        "movement": _choice(raw.get("movement"), tuple(CAMERA_MOVEMENT_CHOICES), CAMERA_MOVEMENT_CHOICES[0], "运镜"),
+        "shot_size": migrated["shot_size"],
+        "movement": migrated["movement"],
         # 运镜焦点：自由文本，原样保留（允许 @别名）。
         "movement_focus": _text(raw.get("movement_focus")),
-        "speed": _choice(raw.get("speed"), tuple(CAMERA_SPEED_CHOICES), CAMERA_SPEED_CHOICES[0], "镜头速度"),
-        "motion_strength": _choice(
-            raw.get("motion_strength"), tuple(MOTION_STRENGTH_CHOICES), MOTION_STRENGTH_CHOICES[0], "动作幅度"
-        ),
+        "speed": migrated["speed"],
+        # 键名沿用 motion_strength（历史兼容），语义＝官方运镜幅度 amplitude。
+        "motion_strength": migrated["motion_strength"],
         "n_grid": _choice(raw.get("n_grid"), tuple(N_GRID_CHOICES), N_GRID_CHOICES[0], "宫格类型"),
         "grid_order": _choice(
             raw.get("grid_order"), tuple(GRID_ORDER_CHOICES), GRID_ORDER_CHOICES[0], "宫格顺序"
@@ -874,12 +983,39 @@ def _shot_index(state: Mapping[str, Any], shot: Mapping[str, Any]) -> int:
 
 
 def _normalise_sound(value: Any) -> dict[str, Any]:
+    """声音与配乐：两个官方段 + 原声轨选择 + 逐路音频保留标记。
+
+    * ``environment`` → ``overall_soundscape``（官方 1–4 句）
+    * ``music`` → ``non_diegetic_music``（官方 1–3 句，没有就 ``N/A``）
+    * ``source_audio`` → 「使用原声」时用哪一路当音轨：
+      ``""``（自动）/ ``"video:N"``（第 N 个启用视频的原声）/ ``"audio:N"``（第 N 路启用声音）
+    * ``audio_markers`` → 逐路覆盖音频保留四档；``""``＝按角色自动推导
+
+    ``enabled`` 是历史死字段（没有任何读取方），解析时直接丢弃。
+    """
+
     raw = value if isinstance(value, Mapping) else {}
+    markers_raw = raw.get("audio_markers")
+    markers: list[str] = []
+    if isinstance(markers_raw, (list, tuple)):
+        for item in list(markers_raw)[: len(AUDIO_ROLES)]:
+            text = str(item or "").strip()
+            markers.append(text if text in AUDIO_RETENTION_MARKERS else "")
+    markers.extend([""] * (len(AUDIO_ROLES) - len(markers)))
+    # 老项目存的是纯数字（第 N 路独立参考声音），normalise 会迁移成 ``audio:N``。
+    source = normalise_source_audio(raw.get("source_audio"))
     return {
-        "enabled": _bool(raw.get("enabled", True), True),
         "environment": _text(raw.get("environment")),
         "music": _text(raw.get("music")),
+        "source_audio": source,
+        "audio_markers": markers,
     }
+
+
+def normalise_sound_block(value: Any) -> dict[str, Any]:
+    """声音块的公开归一化入口（导演包导入等外部来源共用同一份值域校验）。"""
+
+    return _normalise_sound(value)
 
 
 def _normalise_production_override(value: Any) -> dict[str, Any]:
@@ -931,7 +1067,49 @@ def _migrate_usage_from_slots(assets: Mapping[str, Any]) -> dict[str, list[str]]
     return usage
 
 
-def _normalise_shot(value: Any, index: int) -> dict[str, Any]:
+def _migrate_subjects_from_usage(
+    usage: Mapping[str, Any] | None,
+    tweaks: Mapping[str, Any] | None,
+    pool: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """旧用途桶 → 新主体条目（一次性迁移）。
+
+    * `character` → 人/动物/物，`background` → 场景/背景/环境；
+    * 素材别名 → 主体名称（所以旧提示词里的 @别名 照样解析得到主体）；
+    * 素材的微调文本 → 主体描述（旧的 "Refine: …" 语义并进描述里）。
+
+    旧状态里的 `ambient` 桶不在映射表里 → 直接忽略，不报错。
+    """
+
+    pool_index = pool or {}
+    usage_map = usage if isinstance(usage, Mapping) else {}
+    tweaks_map = tweaks if isinstance(tweaks, Mapping) else {}
+    subjects: list[dict[str, Any]] = []
+    for bucket in USAGE_BUCKETS:
+        category = USAGE_BUCKET_TO_CATEGORY.get(bucket, DEFAULT_SUBJECT_CATEGORY)
+        for pool_id in usage_map.get(bucket) or []:
+            text = _text(pool_id).strip()
+            entry = pool_index.get(text)
+            if entry is None:
+                continue
+            name = alias_key(entry.get("alias")) or alias_key(entry.get("filename"))
+            subjects.append(
+                {
+                    "id": f"s{len(subjects) + 1}",
+                    "name": name,
+                    "category": category,
+                    "description": _text(tweaks_map.get(text)).strip(),
+                    "pool_ids": [text],
+                }
+            )
+    return subjects
+
+
+def _normalise_shot(
+    value: Any,
+    index: int,
+    pool: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     raw = value if isinstance(value, Mapping) else {}
     assets_raw = raw.get("assets") if isinstance(raw.get("assets"), Mapping) else {}
     shot_id = _text(raw.get("id")).strip() or f"shot-{index}"
@@ -945,6 +1123,17 @@ def _normalise_shot(value: Any, index: int) -> dict[str, Any]:
     }
     usage_raw = raw.get("usage")
     usage = _migrate_usage_from_slots(assets) if usage_raw is None else _normalise_usage(usage_raw)
+    # 主体条目是新的用途载体。旧状态没有这个字段 → 把旧用途桶迁移过来
+    # （character → 人/动物/物，background → 场景/背景/环境，微调 → 描述）。
+    subjects_raw = raw.get("subjects")
+    if subjects_raw is None:
+        subjects = _migrate_subjects_from_usage(
+            usage,
+            _normalise_usage_tweaks(raw.get("usage_tweaks")),
+            pool,
+        )
+    else:
+        subjects = _normalise_subjects(subjects_raw, pool)
     prompt_text = _text(raw.get("prompt_text"))
     prompt_rows = _normalise_prompt_rows(raw.get("prompt_rows"))
     if not prompt_rows and prompt_text.strip():
@@ -966,11 +1155,10 @@ def _normalise_shot(value: Any, index: int) -> dict[str, Any]:
         "camera": _normalise_camera(raw.get("camera")),
         "continuity": _normalise_continuity(raw.get("continuity")),
         "sound": _normalise_sound(raw.get("sound")),
-        "negative": _text(raw.get("negative"), _DEFAULT_NEGATIVE),
+        "negative": _negative(raw.get("negative")),
         "advanced_supplement": _text(raw.get("advanced_supplement")),
         "production": _normalise_production_override(raw.get("production")),
-        "usage": usage,
-        "usage_tweaks": _normalise_usage_tweaks(raw.get("usage_tweaks")),
+        "subjects": subjects,
         "director_draft": _text(raw.get("director_draft")),
         "assets": assets,
         "status": _choice(raw.get("status"), SHOT_STATUSES, "pending", "分镜状态"),
@@ -1230,7 +1418,7 @@ def _migrate_v1_to_v2(raw: Mapping[str, Any]) -> dict[str, Any]:
     shot["prompt_text"] = _text(director.get("prompt_text"))
     shot["camera"] = _normalise_camera(camera)
     shot["sound"] = _normalise_sound(sound)
-    shot["negative"] = _text(director.get("negative"), _DEFAULT_NEGATIVE)
+    shot["negative"] = _negative(director.get("negative"))
     shot["advanced_supplement"] = _text(director.get("advanced_supplement"))
     shot["assets"]["images"] = [
         _import_slot(slot, "image") for slot in (assets_raw.get("images") or [])
@@ -1465,7 +1653,10 @@ def parse_control_desk_state(value: Any = None) -> dict[str, Any]:
     pool_index = _pool_index(pool)
 
     shots_raw = raw.get("shots") if isinstance(raw.get("shots"), list) else []
-    shots = [_normalise_shot(item, index) for index, item in enumerate(shots_raw, start=1)]
+    shots = [
+        _normalise_shot(item, index, pool_index)
+        for index, item in enumerate(shots_raw, start=1)
+    ]
     if not shots:
         shots = [_default_shot(1)]
 
@@ -1594,12 +1785,13 @@ def resolve_shot_config(
         audio_mode = global_audio
     config["audio_mode"] = audio_mode
     config["mute"] = audio_mode == AUDIO_MODE_MUTE
+    # 「使用原声」但这一镜根本没有可用参考音频：运行期会回退成生成声音。
+    # 这里先算出来，界面据此提前告警（不阻断），提示词也不会再空头写 audio reuse。
+    config["source_audio_missing"] = bool(
+        audio_mode == AUDIO_MODE_SOURCE and not source_audio_available(shot)
+    )
     # 分行提示词：拿到本镜时长后补齐（末行结束＝时长，相邻行首尾相接）。
     rows = _resolve_prompt_rows(shot.get("prompt_rows"), config["duration_seconds"])
-    global_text = _text(globals_block.get("prompt_text"))
-    if rows and global_text.strip():
-        # 公共提示词并进第一行：它排在最前面，但不能变成一个多余的镜头。
-        rows[0] = {**rows[0], "text": merge_prompt_text(global_text, rows[0]["text"])}
     config["prompt_rows"] = rows
     # 衔接方式与段间引导参数：逐镜没设置（None）时用全局的。
     continuity = config["continuity"]
@@ -1734,6 +1926,139 @@ def _pool_lookup(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     return _pool_index(_normalise_pool((state.get("materials") or {}).get("pool")))
 
 
+def source_audio_available(shot: Mapping[str, Any]) -> bool:
+    """这一镜能不能取到「原声」。
+
+    运行期 ``_select_source_audio`` 的判定顺序是「参考视频原声 → 独立参考音频」，
+    所以只要有任一条**已开启**的参考视频勾了「同时参考原声」，或任一路**已开启**的
+    参考声音绑了素材，就说明取得到。供提示词层与前端告警共用。
+    """
+
+    assets = shot.get("assets") or {}
+    for slot in assets.get("videos") or ():
+        if isinstance(slot, Mapping) and slot.get("enabled") and slot.get("include_audio"):
+            return True
+    for slot in assets.get("audios") or ():
+        if isinstance(slot, Mapping) and slot.get("enabled") and str(slot.get("pool_id") or "").strip():
+            return True
+    return False
+
+
+def resolve_source_audio(
+    references: Mapping[str, Any],
+    selection: Any = "",
+) -> dict[str, Any]:
+    """「使用原声」到底会用哪一路 —— 与运行期 ``_select_source_audio`` **同规则**。
+
+    规则本体在 ``h3_reference_pack.select_source_audio``（预览、运行期、状态层共用一份），
+    这里只负责把它换算成提示词里的 ``<Audio N>`` 与告警所需的字段。
+    """
+
+    videos = [item for item in (references.get("videos") or ()) if isinstance(item, Mapping)]
+    audios = [item for item in (references.get("audios") or ()) if isinstance(item, Mapping)]
+    soundtrack_slots = [int(item.get("slot") or 0) for item in videos if item.get("include_audio")]
+    audio_slots = [int(item.get("slot") or 0) for item in audios]
+
+    picked = select_source_audio(selection, soundtrack_slots, audio_slots)
+    token = f"<Audio {picked['token_index']}>" if picked["token_index"] else ""
+    return {
+        "requested": picked["requested"],
+        "effective": (
+            f"{picked['kind']}:{picked['index']}" if picked["kind"] and picked["index"] else ""
+        ),
+        "kind": picked["kind"],
+        "index": picked["index"],
+        "token": token,
+        "fallback": picked["fallback"],
+        "problem": picked["problem"],
+    }
+
+
+def _apply_source_audio_retention(
+    references: dict[str, Any],
+    config: Mapping[str, Any],
+    mode: str = "Ref2VA",
+) -> None:
+    """「使用原声」实际会用的那一路 → 保留标记强制 ``fully_copy``。
+
+    官方语义：``fully_copy`` ＝原信号直接做成片音轨。这一步必须在**生成 references
+    的地方**做（而不是只改提示词），运行期建图与提示词预览才会拿到同一份标记。
+
+    注意：**没显式指定时也要动作** —— 运行期会回退到第一路可用原声，提示词必须
+    跟着把它写成 ``fully_copy``，否则会出现「按只借音色写、实际却当整轨用」。
+    视频原声天然就是 ``fully_copy``，只有独立参考声音需要覆盖。
+
+    **一个成片只能有一路音轨**（第 42 节）：目标那一路 ``fully_copy``，其余每一路
+    （参考视频原声与独立参考声音一视同仁）一律降成 ``reference`` —— 用户手动把
+    第二路选成 ``fully_copy`` / ``partially_copy`` 也不例外：运行期只取一路，
+    多写的「原样复用成片音轨」就是撒谎。
+    """
+
+    if str(config.get("audio_mode") or "") != AUDIO_MODE_SOURCE:
+        return
+    if str(mode or "Ref2VA") != "Ref2VA":
+        return
+    kind = str(config.get("source_audio_kind") or "")
+    try:
+        slot_number = int(config.get("source_audio_index") or 0)
+    except (TypeError, ValueError):
+        slot_number = 0
+    # 只有一路能当「最终音轨」。其余参考视频原声降成 reference：
+    # 它们的信号不进入成片，只作为画面/氛围的条件参考，不能也写 fully_copy。
+    for item in references.get("videos") or ():
+        if not isinstance(item, Mapping) or not item.get("include_audio"):
+            continue
+        if kind == "video" and int(item.get("slot") or 0) == slot_number:
+            continue
+        item["audio_retention"] = "reference"
+    # 独立参考声音同理：目标那一路整轨复用，其余一律降成「仅作参考」。
+    # 目标不是独立声音时（比如选了视频原声），独立声音同样不许声明整轨。
+    for item in references.get("audios") or ():
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            position = int(item.get("slot") or 0)
+        except (TypeError, ValueError):
+            continue
+        if kind == "audio" and position == slot_number:
+            item["retention"] = "fully_copy"
+        else:
+            item["retention"] = "reference"
+
+
+def _apply_generate_audio_retention(
+    references: dict[str, Any],
+    config: Mapping[str, Any],
+    mode: str = "Ref2VA",
+) -> None:
+    """「生成声音」模式下：**任何一路都不许声明复用**。
+
+    生成声音的成片音轨是模型自己生成的（运行期不复制参考信号），所以
+    ``fully_copy`` / ``partially_copy`` 这两档在运行期根本做不到 —— 写进提示词
+    就是撒谎（第 40 节确立的原则：提示词不许撒谎）。
+
+    这一步把用户选中的复用档收敛成 ``reference``（只借音色/氛围）：参考视频原声
+    与独立参考声音一视同仁；「主参考」那一路也是 ``reference``（它只是本镜的主导
+    音色来源，不是成片音轨）。
+    """
+
+    if str(config.get("audio_mode") or "") != AUDIO_MODE_GENERATE:
+        return
+    if str(mode or "Ref2VA") != "Ref2VA":
+        return
+    for item in references.get("videos") or ():
+        if not isinstance(item, Mapping) or not item.get("include_audio"):
+            continue
+        # 参考视频原声在生成模式下只作氛围/画面参考，不做成片音轨。
+        item["audio_retention"] = "reference"
+    for item in references.get("audios") or ():
+        if not isinstance(item, Mapping):
+            continue
+        stored = str(item.get("retention") or "").strip()
+        if stored in ("fully_copy", "partially_copy"):
+            item["retention"] = "reference"
+
+
 def _collect_references(
     shot: Mapping[str, Any],
     pool: Mapping[str, dict[str, Any]],
@@ -1748,10 +2073,12 @@ def _collect_references(
     """
 
     assets = shot.get("assets") or {}
-    usage = shot.get("usage") or {}
-    tweaks = shot.get("usage_tweaks") or {}
-    character = set(usage.get("character") or [])
-    background = set(usage.get("background") or [])
+    # 主体 → 绑定的图片：一张图可以同时属于多个主体（官方 §2.1 允许）。
+    subjects = shot.get("subjects") or []
+    subject_by_pool: dict[str, list[dict[str, Any]]] = {}
+    for subject in subjects:
+        for pool_id in subject.get("pool_ids") or []:
+            subject_by_pool.setdefault(str(pool_id), []).append(subject)
     result: dict[str, list[dict[str, Any]]] = {"images": [], "videos": [], "audios": []}
     for group, roles in (
         ("images", IMAGE_ROLES),
@@ -1774,12 +2101,8 @@ def _collect_references(
                 continue
             used += 1
             role = ""
-            if group == "images":
-                if entry["id"] in character:
-                    role = ROLE_CHARACTER
-                elif entry["id"] in background:
-                    role = ROLE_BACKGROUND
-            else:
+            bound_subjects = subject_by_pool.get(entry["id"], []) if group == "images" else []
+            if group != "images":
                 role = roles[used - 1] if used - 1 < len(roles) else roles[-1]
             item = {
                 "slot": used,
@@ -1788,12 +2111,59 @@ def _collect_references(
                 "filename": entry["filename"],
                 "alias": entry["alias"],
                 "duration_seconds": entry.get("duration_seconds", 0.0),
-                "tweak": str(tweaks.get(entry["id"]) or ""),
+                # 主体归属：一张图可属多个主体（官方 §2.1）。
+                "subject_ids": [str(subject.get("id") or "") for subject in bound_subjects],
+                "subject_names": [str(subject.get("name") or "") for subject in bound_subjects],
             }
             if group == "videos":
                 item["include_audio"] = bool(slot.get("include_audio"))
+                # 视频原声默认 fully_copy；「使用原声」选了别的路时会被降成 reference
+                # （见 _apply_source_audio_retention），避免两路都声明「作为最终音轨」。
+                item["audio_retention"] = ""
+            if group == "audios":
+                # 逐路保留标记覆盖：下标＝**已开启声音的顺序**（1 起），空串＝按角色自动推导。
+                markers = (shot.get("sound") or {}).get("audio_markers") or []
+                position = used - 1
+                marker = str(markers[position] or "") if position < len(markers) else ""
+                item["retention"] = marker if marker in AUDIO_RETENTION_MARKERS else ""
             result[group].append(item)
     return result
+
+
+def _resolve_subject_tokens(
+    subjects: Sequence[Mapping[str, Any]],
+    references: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """把主体绑定的素材池 id 换成官方编号（``<Picture N>``）。
+
+    编号按**开启顺序**（紧凑的 1、2、3…），与参考素材包、建图接入顺序
+    完全一致——预览与运行期因此拿到同一份 ``<Subject N>`` ↔ ``<Picture N>`` 映射。
+    """
+
+    token_by_pool: dict[str, str] = {}
+    for item in references.get("images") or []:
+        pool_id = str(item.get("pool_id") or "").strip()
+        if not pool_id:
+            continue
+        try:
+            index = int(item.get("slot") or 0)
+        except (TypeError, ValueError):
+            index = 0
+        if index > 0:
+            token_by_pool[pool_id] = f"<Picture {index}>"
+    resolved: list[dict[str, Any]] = []
+    for subject in subjects or ():
+        if not isinstance(subject, Mapping):
+            continue
+        item = dict(subject)
+        tokens: list[str] = []
+        for pool_id in subject.get("pool_ids") or []:
+            token = token_by_pool.get(str(pool_id).strip())
+            if token and token not in tokens:
+                tokens.append(token)
+        item["picture_tokens"] = tokens
+        resolved.append(item)
+    return resolved
 
 
 def _collect_frame(
@@ -1888,10 +2258,104 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
 
         assets = shot.get("assets") or {}
         references = _collect_references(shot, pool)
+        # 静音镜头不出音轨：参考声音与视频原声一起摘掉。
+        # 提示词（<Audio N> 定义句 / retention_analysis / audio reuse 前缀）与建图
+        # 共用这一份 references，所以两边会同时消失，不会「界面静音、提示词里还在写」。
+        if config["mute"]:
+            references["audios"] = []
+            for item in references["videos"]:
+                item["include_audio"] = False
+        # 「使用原声」实际会在运行期选中的那一路 → 写进 config，并据此落成 fully_copy。
+        # 预览与建图共用同一份 config.references，运行期因此不会选到另一条音轨。
+        if config["audio_mode"] == AUDIO_MODE_SOURCE and not config["mute"]:
+            if mode == "Ref2VA":
+                info = resolve_source_audio(
+                    references, (config.get("sound") or {}).get("source_audio")
+                )
+                config.update(
+                    source_audio_requested=info["requested"],
+                    source_audio_effective=info["effective"],
+                    source_audio_kind=info["kind"],
+                    source_audio_index=info["index"],
+                    source_audio_token=info["token"],
+                    source_audio_fallback=info["fallback"],
+                    source_audio_problem=info["problem"],
+                )
+                config["source_audio_missing"] = info["problem"] == "none"
+            else:
+                config.update(
+                    source_audio_requested="",
+                    source_audio_effective="",
+                    source_audio_kind="",
+                    source_audio_index=0,
+                    source_audio_token="",
+                    source_audio_fallback=False,
+                    source_audio_problem="base_mode",
+                    source_audio_missing=True,
+                )
+        elif not config["mute"] and mode == "Ref2VA":
+            # 生成声音：同一批字段含义变成「本镜主参考」（第 42 节）。
+            # 「自动」＝不锁定主参考（各路按素材角色推导）；显式指定但那一路已经
+            # 不在 → 告警并忽略，**不回退到视频原声**（生成模式没有原声轨可回退）。
+            info = resolve_source_audio(
+                references, (config.get("sound") or {}).get("source_audio")
+            )
+            if not info["requested"]:
+                config.update(
+                    source_audio_requested="",
+                    source_audio_effective="",
+                    source_audio_kind="",
+                    source_audio_index=0,
+                    source_audio_token="",
+                    source_audio_fallback=False,
+                    source_audio_problem="",
+                    source_audio_missing=False,
+                )
+            elif info["fallback"]:
+                # 指定的那一路已经不在候选里：忽略（不当主参考），但记下问题供界面告警。
+                config.update(
+                    source_audio_requested=info["requested"],
+                    source_audio_effective="",
+                    source_audio_kind="",
+                    source_audio_index=0,
+                    source_audio_token="",
+                    source_audio_fallback=True,
+                    source_audio_problem="selected_missing",
+                    source_audio_missing=False,
+                )
+            else:
+                config.update(
+                    source_audio_requested=info["requested"],
+                    source_audio_effective=info["effective"],
+                    source_audio_kind=info["kind"],
+                    source_audio_index=info["index"],
+                    source_audio_token=info["token"],
+                    source_audio_fallback=False,
+                    source_audio_problem="",
+                    source_audio_missing=False,
+                )
+        else:
+            config.update(
+                source_audio_requested="",
+                source_audio_effective="",
+                source_audio_kind="",
+                source_audio_index=0,
+                source_audio_token="",
+                source_audio_fallback=False,
+                source_audio_problem="",
+                source_audio_missing=False,
+            )
+        _apply_source_audio_retention(references, config, mode)
+        _apply_generate_audio_retention(references, config, mode)
         reference_total = sum(len(references.get(group) or []) for group in ("images", "videos", "audios"))
         if mode == "Ref2VA" and reference_total == 0:
             # 多参模式没有参考素材就没有意义。必须在这里明确报错，
             # 不能悄悄退化成文生，否则成片会和参考素材完全无关。
+            if config["mute"]:
+                raise ValueError(
+                    f"镜头{index}是静音镜头，参考声音不参与生成；本镜没有其它参考素材。"
+                    f"请补一张参考图/参考视频，或把该镜的声音模式改成「生成声音」"
+                )
             raise ValueError(
                 f"镜头{index}是多参模式，但没有任何已启用的参考素材；"
                 f"请在左栏绑定至少一张参考图/参考视频/参考声音，"
@@ -1918,6 +2382,11 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
                 )
                 else None,
                 "references": references,
+                # 主体清单：名称（身份短语）＋ 类目 ＋ 描述 ＋ 绑定的参考图。
+                # 编号（<Subject N>）由参考包统一算，界面与内核共用同一份。
+                "subjects": _resolve_subject_tokens(
+                    shot.get("subjects") or [], references
+                ),
                 "first_frame": _collect_frame(assets.get("first_frame"), pool),
                 "last_frame": _collect_frame(assets.get("last_frame"), pool),
             }
@@ -2007,6 +2476,18 @@ def activate_mentioned_materials(state: Mapping[str, Any]) -> dict[str, Any]:
                     continue
                 if _entry_names(entry) & tokens:
                     slot["enabled"] = True
+        # 提示词里 @到主体 → 开启这个主体绑定的参考图（主体是逐镜的，
+        # 全局提示词只认素材，不在这里处理）。
+        for subject in shot.get("subjects") or []:
+            names = {alias_key(subject.get("name"))}
+            names.discard("")
+            if not (names & tokens):
+                continue
+            for pool_id in subject.get("pool_ids") or []:
+                entry = pool.get(str(pool_id))
+                if entry is None:
+                    continue
+                _bind_pool_entry(shot, entry)
         # 全局 @素材：每一镜都绑上并启用，界面上不用再逐镜重复绑一次。
         for entry in pool_entries:
             if _entry_names(entry) & global_tokens:

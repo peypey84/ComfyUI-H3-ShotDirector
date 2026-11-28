@@ -424,3 +424,80 @@ def test_responsive_breakpoints_are_present():
     assert "1050px" in main, "缺少 1050px 断点"
     assert "760px" in main, "缺少 760px 断点"
 
+
+# --------------------------------------------------------------------------- #
+# 分镜进度条：逐镜推进
+# --------------------------------------------------------------------------- #
+def test_shot_progress_is_isolated_per_shot():
+    """本镜进度必须**按镜隔离**，总进度必须**逐镜推进**。
+
+    ComfyUI 的 progress_state 只过滤 pending 的节点，**跑完的节点会一直留在表里**
+    （comfy_execution/progress.py 的 _send_progress_state）。
+    以前阶段判定扫的是整张表：第一镜的 exporter 一跑完，
+    后面每一镜都被判成「正在落盘 95%」——进度条卡在高位、也不归零重来，
+    总进度还要等整轮跑完才一次性跳满。
+    """
+
+    main = _read("h3_shot_director.js")
+    # 阶段判定必须按镜号过滤，不能再对整张表做并集判定。
+    assert "function stageFromNodes(nodes, shotIndex = 0)" in main, "阶段判定必须按镜号过滤"
+    assert "stageFromNodes(nodes, nextShotIndex)" in main, "阶段判定必须传当前镜号"
+    assert "stageFromNodes(detail.nodes)" not in main, "阶段判定不能对整张节点表做并集判定"
+    # 这一镜的导出节点跑完＝这一镜完成＝本镜进度条跳 100%。
+    assert 'if (String(item?.state || "") === "finished") return "done";' in main, (
+        "导出节点跑完必须判成 done（本镜进度条要跳 100%）"
+    )
+    # 总进度逐镜推进：导出节点跑完就记一次完成。
+    assert "if (item.exported) markShotCompleted(node, Number(index));" in main, (
+        "总进度必须按导出节点逐镜推进"
+    )
+    # 换镜必须归零重来，不能把上一镜的 95%/100% 带过来。
+    assert "stagePercent: switched ? 0 : Math.max(runtime.stagePercent, shotPercent)" in main, (
+        "换镜必须把本镜进度归零"
+    )
+
+
+# --------------------------------------------------------------------------- #
+# 分镜进度条：一轮中途报错时的表达
+# --------------------------------------------------------------------------- #
+def test_a_failed_round_keeps_the_finished_progress():
+    """一轮中途报错/被中断：**不能把已完成镜的进度清零**。
+
+    实机那一轮：第 1 镜正常落盘，第 2 镜的 duration_trim 抛错
+    （「声音长度短于目标画面，无法同步裁切」），整轮中断。
+    以前 §execution_error§ 一把把 percent 清零，于是底栏同时显示
+    「全部 2 镜 · 1/2」和「0%」——自相矛盾，看着像从头没跑过。
+    """
+
+    main = _read("h3_shot_director.js")
+    assert 'phase: "failed",\n        label: "生成失败，请查看错误报告",' in main, (
+        "失败态要写明是生成失败"
+    )
+    assert 'phase: "stopped",\n        label: "生成已停止",' in main, (
+        "中断态要写明是已停止"
+    )
+    # 失败/中断后的总进度＝已完成镜数占比，不是 0。
+    assert main.count("percent: completedPercent(runtime)") >= 4, (
+        "失败/中断/手动停止都必须保留已完成镜的进度，不能清零"
+    )
+    assert 'phase: "failed", label: "生成失败，请查看错误报告", percent: 0' not in main, (
+        "失败时不能再把总进度清零"
+    )
+    assert 'phase: "stopped", label: "生成已停止", percent: 0' not in main, (
+        "中断时不能再把总进度清零"
+    )
+
+
+def test_the_footer_bars_say_what_actually_happened():
+    """底栏本镜那一条要**如实说**是成了、炸了还是停了，不能一律写「待命」。"""
+
+    main = _read("h3_shot_director.js")
+    assert 'const idleText = current.phase === "done" ? "生成完成"' in main, (
+        "跑完要写「生成完成」"
+    )
+    assert 'current.phase === "failed" ? "生成失败"' in main, "报错要写「生成失败」"
+    assert 'current.phase === "stopped" ? "已停止"' in main, "中断要写「已停止」"
+    # 失败态用红色（样式表里已有 .h3sd-progress.failed）。
+    assert ".h3sd-progress.failed .h3sd-progress-track i" in main, "失败态的红色样式没了"
+    assert 'failed ? " failed" : ""' in main, "底栏进度条没有接失败态样式"
+

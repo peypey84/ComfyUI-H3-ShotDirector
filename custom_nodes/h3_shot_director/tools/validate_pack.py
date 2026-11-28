@@ -34,6 +34,13 @@ PACK_SCHEMA = "h3sd-director-pack/1.0"
 
 MODES = ("T2VA", "I2VA", "FL2VA", "L2VA", "Ref2VA")
 
+SUBJECT_CATEGORIES = (
+    "people_animals_objects",
+    "scenes_backgrounds_environments",
+    "clothing_props_interfaces_effects",
+    "styles_actions_expressions_poses",
+)
+
 CONTINUITY_MODES = ("独立分镜", "多参续镜", "首帧续镜", "尾帧续镜", "高级多参续镜")
 CONTINUITY_MODE_LOCKS = {
     "多参续镜": ("Ref2VA",),
@@ -622,6 +629,31 @@ def _check_materials(
                         "MAT",
                         f"{group_name}：usage.{bucket} 里的素材 id「{key}」"
                         "没有在本镜 references 里声明，认不回素材",
+                    )
+
+    subjects = group.get("subjects")
+    if subjects is not None and not isinstance(subjects, list):
+        report.error("MAT", f"{group_name}：subjects 必须是数组")
+        subjects = None
+    if isinstance(subjects, list):
+        for index, subject in enumerate(subjects, start=1):
+            label = f"{group_name}：subjects[{index}]"
+            if not isinstance(subject, dict):
+                report.error("MAT", f"{label} 必须是对象")
+                continue
+            category = str(subject.get("category") or "")
+            if category and category not in SUBJECT_CATEGORIES:
+                report.error("MAT", f"{label} 的类型「{category}」不是官方四类之一")
+            pool_ids = subject.get("pool_ids")
+            if pool_ids is not None and not isinstance(pool_ids, list):
+                report.error("MAT", f"{label} 的 pool_ids 必须是数组")
+                continue
+            for value in pool_ids or []:
+                key = str(value)
+                if key not in material_ids:
+                    report.error(
+                        "MAT",
+                        f"{label} 绑定的素材 id「{key}」没有在本镜 references 里声明",
                     )
 
     tweaks = group.get("usage_tweaks")

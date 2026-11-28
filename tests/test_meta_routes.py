@@ -14,6 +14,8 @@ from pathlib import Path
 
 from h3_shot_director import brand
 from h3_shot_director import control_desk_state as st
+from h3_shot_director import core
+from h3_shot_director import h3_official_vocab as vocab
 
 EXT_DIR = Path(__file__).resolve().parent.parent / "custom_nodes" / "h3_shot_director"
 
@@ -88,8 +90,10 @@ def test_meta_reports_the_brand_constants():
 
 def test_meta_reports_the_enums():
     payload = _meta_payload()
-    assert payload["usage_buckets"] == list(st.USAGE_BUCKETS)
-    assert payload["usage_bucket_labels"] == dict(st.USAGE_BUCKET_LABELS)
+    assert payload["subject_categories"] == vocab.subject_category_option_labels()
+    assert [item["value"] for item in payload["subject_categories"]] == list(
+        vocab.SUBJECT_CATEGORIES
+    )
     assert payload["audio_modes"] == list(st.AUDIO_MODES)
     assert payload["audio_mode_labels"] == dict(st.AUDIO_MODE_LABELS)
     assert payload["continuity_modes"] == list(st.CONTINUITY_MODES)
@@ -97,10 +101,29 @@ def test_meta_reports_the_enums():
     assert payload["context_modes"] == list(st.CONTEXT_MODES)
 
 
+def test_meta_reports_the_official_camera_options():
+    """镜头设定抽屉的四个下拉必须由官方词表下发，首项是「自动/未指定」。
+
+    这一条是「菜单有没有真的对齐官方」的守门人：只要有人把前端改回硬编码，
+    或者往 meta 里塞了自创档位，这里就会红。
+    """
+
+    payload = _meta_payload()
+    options = payload["camera_options"]
+    assert options["shot_size"][0]["value"] == core.UNSPECIFIED_CHOICE
+    assert [item["value"] for item in options["shot_size"][1:]] == list(vocab.SHOT_SIZE_PHRASES)
+    assert [item["value"] for item in options["motion"][1:]] == list(vocab.CAMERA_MOTION_TYPES)
+    assert [item["value"] for item in options["amplitude"][1:]] == list(vocab.CAMERA_AMPLITUDES)
+    assert [item["value"] for item in options["speed"][1:]] == list(vocab.CAMERA_SPEEDS)
+    # 标签统一是「中文 · 官方英文」：中文在前，官方的英文写法在后，一眼能核对。
+    assert options["motion"][1]["label"] == "变焦推近（机身不动） · Zoom In"
+    assert options["amplitude"][1]["label"] == "小幅度 · with small amplitude"
+    assert options["speed"][1]["label"] == "慢速 · at slow speed"
+
+
 def test_meta_reports_the_reference_limits():
     payload = _meta_payload()
     assert payload["reference_limits"] == {"images": 9, "videos": 3, "audios": 3}
-
 
 def test_meta_reports_the_take_pattern():
     payload = _meta_payload()

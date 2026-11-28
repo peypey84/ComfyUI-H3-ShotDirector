@@ -18,6 +18,14 @@ import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
+try:
+    from .h3_official_vocab import normalise_subject_category, subject_retention_for
+except ImportError:  # direct pure-module tests
+    from h3_official_vocab import (  # type: ignore[no-redef]
+        normalise_subject_category,
+        subject_retention_for,
+    )
+
 
 REFERENCE_PACK_SCHEMA = "h3sd-h3/full-reference-pack-v1.0"
 
@@ -76,6 +84,127 @@ AUDIO_RETENTION_MARKERS = (
     "reference",
     "weak_reference",
 )
+
+#: 「使用原声」选择哪一路当音轨。值域与提示词里的编号对齐：
+#:
+#: - ``""``：自动（参考视频原声优先，其次第一路独立参考声音）
+#: - ``"video:N"``：第 N 个**已启用参考视频**的原声（N 与 ``<Video N>`` 一致）
+#: - ``"audio:N"``：第 N 路**已启用独立参考声音**（顺序即素材槽位顺序）
+#:
+#: 老版本存过 ``"1"/"2"/"3"``，含义是「第 N 路独立参考声音」，导入时迁移成 ``audio:N``。
+SOURCE_AUDIO_KIND_VIDEO = "video"
+SOURCE_AUDIO_KIND_AUDIO = "audio"
+#: 参考视频与独立参考声音都是三路（节点上限），超出这个序号的取值直接丢弃。
+MAX_SOURCE_AUDIO_INDEX = 3
+_SOURCE_AUDIO_PATTERN = re.compile(r"^(video|audio):([1-9][0-9]*)$")
+
+
+def parse_source_audio(value: Any) -> tuple[str, int] | None:
+    """原声轨选择 → ``(kind, index)``；空/非法返回 ``None``。
+
+    老值（纯数字）按「第 N 路独立参考声音」迁移，与旧界面的语义保持一致。
+    这里只做**语法**校验；序号是否真的有那一路，由调用方按候选列表判断。
+    """
+
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    if text.isdigit():
+        index = int(text)
+        return (SOURCE_AUDIO_KIND_AUDIO, index) if index > 0 else None
+    match = _SOURCE_AUDIO_PATTERN.match(text)
+    if not match:
+        return None
+    return match.group(1), int(match.group(2))
+
+
+def format_source_audio(kind: Any, index: Any) -> str:
+    """``(kind, index)`` → 规范字符串；非法组合返回空串。"""
+
+    label = str(kind or "").strip().lower()
+    try:
+        number = int(index)
+    except (TypeError, ValueError):
+        return ""
+    if label not in (SOURCE_AUDIO_KIND_VIDEO, SOURCE_AUDIO_KIND_AUDIO) or number <= 0:
+        return ""
+    return f"{label}:{number}"
+
+
+def normalise_source_audio(value: Any) -> str:
+    """任意输入 → 规范值（``""`` / ``video:N`` / ``audio:N``）。
+
+    序号超过三路（节点上限）时归空：存下来也选不到，不如让界面显示「自动」。
+    """
+
+    parsed = parse_source_audio(value)
+    if not parsed or parsed[1] > MAX_SOURCE_AUDIO_INDEX:
+        return ""
+    return format_source_audio(*parsed)
+
+
+def select_source_audio(
+    selection: Any = "",
+    video_positions: Sequence[int] = (),
+    audio_positions: Sequence[int] = (),
+) -> dict[str, Any]:
+    """决定「使用原声」到底用哪一路 —— **预览与运行期共用的唯一规则**。
+
+    - ``video_positions``：带原声的参考视频序号（按顺序，1 起，即 ``<Video N>`` 的 N）
+    - ``audio_positions``：启用的独立参考声音序号（按顺序，1 起）
+
+    返回：
+
+    - ``kind`` / ``index``：选中那一路的类型与序号（空串 / 0＝没有可用原声）
+    - ``position``：它在**同类候选**里的 0 基位置（取 pack key 与元信息用）
+    - ``token_index``：提示词里 ``<Audio k>`` 的 k（视频原声排在独立声音之前）
+    - ``requested`` / ``fallback`` / ``problem``：用于告警文案
+
+    规则：显式指定且存在就用它；否则回退「第一个视频原声 → 第一路独立声音」。
+    """
+
+    videos = [int(item) for item in video_positions]
+    audios = [int(item) for item in audio_positions]
+    requested = normalise_source_audio(selection)
+    parsed = parse_source_audio(requested)
+
+    kind, index, position = "", 0, -1
+    if parsed:
+        want_kind, want_index = parsed
+        if want_kind == SOURCE_AUDIO_KIND_VIDEO and want_index in videos:
+            kind, index, position = SOURCE_AUDIO_KIND_VIDEO, want_index, videos.index(want_index)
+        elif want_kind == SOURCE_AUDIO_KIND_AUDIO and want_index in audios:
+            kind, index, position = SOURCE_AUDIO_KIND_AUDIO, want_index, audios.index(want_index)
+
+    fallback = False
+    if position < 0:
+        fallback = bool(requested)
+        if videos:
+            kind, index, position = SOURCE_AUDIO_KIND_VIDEO, videos[0], 0
+        elif audios:
+            kind, index, position = SOURCE_AUDIO_KIND_AUDIO, audios[0], 0
+
+    if position < 0:
+        return {
+            "requested": requested,
+            "kind": "",
+            "index": 0,
+            "position": -1,
+            "token_index": 0,
+            "fallback": False,
+            "problem": "none",
+        }
+
+    token_index = position + 1 if kind == SOURCE_AUDIO_KIND_VIDEO else len(videos) + position + 1
+    return {
+        "requested": requested,
+        "kind": kind,
+        "index": index,
+        "position": position,
+        "token_index": token_index,
+        "fallback": fallback,
+        "problem": "selected_missing" if fallback else "",
+    }
 
 #: 用途 → 视觉保留标记与说明（英文：官方规范要求六段正文全英文）。
 _ROLE_RETENTION = {
@@ -142,6 +271,17 @@ VIDEO_SOUNDTRACK_RETENTION = (
     "fully_copy",
     "reuse the original signal as the final soundtrack",
 )
+
+#: 音频保留四档 → 写进 ``retention_analysis`` 的英文说明。
+#:
+#: 自动推导只用到 ``reference`` / ``weak_reference`` / ``fully_copy``；
+#: ``partially_copy`` 只会出现在用户在「参考声音」里手动选了它的时候。
+AUDIO_RETENTION_DETAILS: dict[str, str] = {
+    "fully_copy": "reuse the original signal as the final soundtrack",
+    "partially_copy": "reuse part of the original signal and regenerate the rest",
+    "reference": "use the timbre as a condition only; do not copy the original recording",
+    "weak_reference": "keep the ambience category only; do not copy the original signal or words",
+}
 
 #: 视频用途 → 保留标记。
 _VIDEO_RETENTION = {
@@ -245,10 +385,88 @@ def _item_slot(item: Mapping[str, Any], fallback: int) -> int:
     return slot if slot > 0 else fallback
 
 
+def attach_subjects(
+    pack: Mapping[str, Any],
+    subjects: Sequence[Mapping[str, Any]] = (),
+) -> dict[str, Any]:
+    """给参考包挂上主体表。
+
+    主体是**逐镜**的：同一份素材在不同镜头里的 ``<Subject N>`` 编号可以不同。
+    编号规则与官方一致——只有「有效主体」才占号：**有描述或有绑定图**。
+    空主体（既没描述也没绑定图）在界面上还留着这一行，但不进提示词、不占号。
+
+    绑定图的两种写法都认：
+
+    * ``picture_tokens``：官方编号（运行期与预览共用这一份，一次算清）；
+    * ``pool_ids``：素材池 id（预览侧拿得到池子里的图，按 pool_id 换编号）。
+    """
+
+    result = dict(pack or {})
+    picture_token_by_pool = dict(result.get("picture_token_by_pool") or {})
+    records: list[dict[str, Any]] = []
+    alias_to_token: dict[str, str] = {}
+    retentions: dict[str, str] = {}
+    picture_subject: dict[str, str] = {}
+    used_alias: set[str] = set()
+    for item in subjects or ():
+        if not isinstance(item, Mapping):
+            continue
+        name = str(item.get("name") or "").strip()
+        category = normalise_subject_category(item.get("category"))
+        description = str(item.get("description") or "").strip()
+        tokens: list[str] = []
+        raw_tokens = item.get("picture_tokens")
+        for raw_token in raw_tokens if isinstance(raw_tokens, (list, tuple)) else ():
+            text = str(raw_token).strip()
+            if text.startswith("<Picture ") and text not in tokens:
+                tokens.append(text)
+        if not tokens:
+            raw_ids = item.get("pool_ids")
+            for raw_id in raw_ids if isinstance(raw_ids, (list, tuple)) else ():
+                token = picture_token_by_pool.get(str(raw_id).strip())
+                if token and token not in tokens:
+                    tokens.append(token)
+        if not description and not tokens:
+            continue
+        index = len(records) + 1
+        token = f"<Subject {index}>"
+        alias = ""
+        key = alias_key(name)
+        if key:
+            alias = dedupe_alias(f"@{key}", used_alias)
+        marker, detail = subject_retention_for(category)
+        records.append(
+            {
+                "token": token,
+                "index": index,
+                "id": str(item.get("id") or ""),
+                "name": name,
+                "alias": alias,
+                "category": category,
+                "description": description,
+                "picture_tokens": list(tokens),
+                "retention": marker,
+                "retention_detail": detail,
+            }
+        )
+        if alias:
+            alias_to_token[alias] = token
+        retentions[token] = marker
+        # 一张图可以属多个主体（官方 §2.1）；说话人映射取第一个归属主体。
+        for picture_token in tokens:
+            picture_subject.setdefault(picture_token, token)
+    result["subjects"] = records
+    result["subject_alias_to_token"] = alias_to_token
+    result["subject_retentions"] = retentions
+    result["picture_subject"] = picture_subject
+    return result
+
+
 def build_reference_pack(
     images: Sequence[Mapping[str, Any]] = (),
     videos: Sequence[Mapping[str, Any]] = (),
     audios: Sequence[Mapping[str, Any]] = (),
+    subjects: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """按统一规则构建 H3 全参考素材包。
 
@@ -260,6 +478,7 @@ def build_reference_pack(
     token_to_alias: dict[str, str] = {}
     picture_roles: dict[str, str] = {}
     picture_retentions: dict[str, str] = {}
+    picture_token_by_pool: dict[str, str] = {}
     video_roles: dict[str, str] = {}
     video_retentions: dict[str, str] = {}
     audio_roles: dict[str, str] = {}
@@ -286,6 +505,10 @@ def build_reference_pack(
         # 槽位默认别名始终可用（界面预览曾因此误报「@主角身份 没有对应素材」）。
         if fallback not in alias_to_token:
             alias_to_token[fallback] = token
+        # 素材池 id → <Picture N>：主体按 id 绑定参考图，靠这张表换成官方编号。
+        pool_id = str(item.get("pool_id") or "").strip()
+        if pool_id:
+            picture_token_by_pool.setdefault(pool_id, token)
         token_to_alias[token] = alias
         picture_roles[token] = role
         picture_retentions[token] = marker
@@ -302,6 +525,7 @@ def build_reference_pack(
         )
 
     # 运行期后续的别名去重要把图片的别名（含槽位默认别名）一起算进去。
+    # （这一行用来验证以 # 开头的锚点能不能正常替换）
     used = set(alias_to_token)
 
     # ---- 视频：<Video N>，原声另开一路 <Audio N> ----
@@ -335,7 +559,13 @@ def build_reference_pack(
             alias_to_token[sound_alias] = audio_token
             token_to_alias[audio_token] = sound_alias
             audio_roles[audio_token] = f"{role}对应的视频原声"
-            audio_retentions[audio_token] = VIDEO_SOUNDTRACK_RETENTION[0]
+            # 「使用原声」选了别的路时，工作台会把这条标成 reference（不当最终音轨）。
+            soundtrack_retention = str(item.get("audio_retention") or "").strip()
+            audio_retentions[audio_token] = (
+                soundtrack_retention
+                if soundtrack_retention in AUDIO_RETENTION_MARKERS
+                else VIDEO_SOUNDTRACK_RETENTION[0]
+            )
             audio_sources[audio_token] = "video_soundtrack"
             token_map.append(
                 {
@@ -359,6 +589,10 @@ def build_reference_pack(
         )
         role = _item_role(item)
         marker, _detail = audio_retention_for(role, "standalone")
+        # 用户在「参考声音」里显式选过保留标记就以用户为准（空/非法＝按角色自动推导）。
+        stored = str(item.get("retention") or "").strip()
+        if stored in AUDIO_RETENTION_MARKERS:
+            marker = stored
         alias_to_token[alias] = audio_token
         token_to_alias[audio_token] = alias
         audio_roles[audio_token] = role
@@ -392,7 +626,7 @@ def build_reference_pack(
         tweak = str(item.get("tweak") or "").strip()
         if tweak:
             token_tweaks[str(item.get("token") or "")] = tweak
-    return {
+    pack = {
         "schema": REFERENCE_PACK_SCHEMA,
         "alias_to_token": alias_to_token,
         "token_to_alias": token_to_alias,
@@ -407,7 +641,10 @@ def build_reference_pack(
         "token_tweaks": token_tweaks,
         "token_map": token_map,
         "counts": counts,
+        # 素材池 id → <Picture N>：主体按 id 绑定参考图时用。
+        "picture_token_by_pool": picture_token_by_pool,
     }
+    return attach_subjects(pack, subjects)
 
 
 def _display_name(alias: Any, token: str) -> str:
@@ -420,20 +657,28 @@ __all__ = [
     "AUDIO_ROLE_OPTIONS",
     "DEFAULT_IMAGE_ALIASES",
     "IMAGE_ROLE_OPTIONS",
+    "MAX_SOURCE_AUDIO_INDEX",
     "REFERENCE_PACK_SCHEMA",
     "ROLE_AMBIENT",
     "ROLE_BACKGROUND",
     "ROLE_CHARACTER",
     "ROLE_NONE",
     "ROLE_NONE_LABEL",
+    "SOURCE_AUDIO_KIND_AUDIO",
+    "SOURCE_AUDIO_KIND_VIDEO",
     "VIDEO_SOUNDTRACK_RETENTION",
     "VISUAL_RETENTION_MARKERS",
     "alias_key",
+    "attach_subjects",
     "audio_retention_for",
     "build_reference_pack",
     "dedupe_alias",
+    "format_source_audio",
+    "normalise_source_audio",
     "normalize_alias",
+    "parse_source_audio",
     "picture_retention_for",
     "role_from_label",
+    "select_source_audio",
     "video_retention_for",
 ]

@@ -25,6 +25,7 @@ import {
   continuityEffect,
   el,
   ensureModalStyles,
+  openProgressDialog,
 } from "./h3sd_common.js";
 
 /** 超过这个大小就改走分片上传（服务端上限默认 100MB，留足余量）。 */
@@ -165,40 +166,9 @@ export async function importDirectorPack({ file, state, onImported, onProgress }
 
 /** 导入进度弹层：上百 MB 的包要传一会儿，得让用户看见进度。 */
 function openImportProgress() {
-  ensureModalStyles();
-  const style = el("style");
-  style.textContent = `
-    .h3sd-pack-progress{width:min(420px,calc(100vw - 48px));border:1px solid #354e5d;border-radius:14px;overflow:hidden;background:#111a22;color:#edf2f4;box-shadow:0 24px 70px #000c}
-    .h3sd-pack-progress-body{padding:18px}
-    .h3sd-pack-progress-body p{margin:0 0 12px;font-size:13px;color:#c6d4db}
-    .h3sd-pack-progress-bar{height:8px;border-radius:999px;background:#1d2c36;overflow:hidden}
-    .h3sd-pack-progress-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#65c8d8,#7ce9f8);transition:width .2s ease}
-  `;
-  document.head.appendChild(style);
-
-  const overlay = el("div", "h3sd-modal");
-  const card = el("section", "h3sd-pack-progress");
-  const head = el("header", "h3sd-modal-head");
-  head.append(el("h2", "", "正在导入导演包"));
-  const body = el("div", "h3sd-pack-progress-body");
-  const label = el("p", "", "准备中…");
-  const bar = el("div", "h3sd-pack-progress-bar");
-  const fill = el("div", "h3sd-pack-progress-fill");
-  bar.append(fill);
-  body.append(label, bar);
-  card.append(head, body);
-  overlay.append(card);
-  document.body.appendChild(overlay);
-  return {
-    update(text, ratio) {
-      label.textContent = text;
-      fill.style.width = `${Math.max(0, Math.min(1, Number(ratio) || 0)) * 100}%`;
-    },
-    close() {
-      overlay.remove();
-      style.remove();
-    },
-  };
+  // 进度弹窗是共用件（h3sd_common.openProgressDialog）：素材的分片上传也用它，
+  // 两边的观感与行为必须一样，不能各写一份。
+  return openProgressDialog({ title: "正在导入导演包" });
 }
 
 /**

@@ -28,9 +28,32 @@ from .control_desk_state import normalise_material_pool
 from .h3_reference_pack import alias_key
 
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff"}
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
-AUDIO_EXTENSIONS = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus"}
+#: 素材类型 → 扩展名。前端 web/h3sd_common.js 的 MEDIA_EXTENSIONS_BY_KIND 是同一份清单
+#: （tests/test_material_upload_picker.py 会逐条比对，两边不许漂移）。
+#: 一次上传里图 / 视 / 声能同批选，靠的就是这份清单。
+IMAGE_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".gif",
+    ".tif",
+    ".tiff",
+    ".avif",
+    ".svg",
+}
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".mpeg", ".mpg"}
+AUDIO_EXTENSIONS = {
+    ".wav",
+    ".mp3",
+    ".flac",
+    ".ogg",
+    ".m4a",
+    ".aac",
+    ".opus",
+    ".wma",
+}
 
 KIND_EXTENSIONS = {
     "image": IMAGE_EXTENSIONS,
@@ -122,6 +145,23 @@ def resolve_input_path(name: str) -> str:
     return candidate
 
 
+def unique_name(target_dir: str, base: str) -> str:
+    """在目标目录里找一个不重名的文件名：重名就加 _1 / _2。
+
+    三条落盘路径（复制 / 写字节 / 移动）共用这一份规则，命名才一致。
+    """
+
+    name = Path(str(base or "素材")).name
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    candidate = name
+    index = 1
+    while os.path.exists(os.path.join(target_dir, candidate)):
+        candidate = f"{stem}_{index}{suffix}"
+        index += 1
+    return candidate
+
+
 def copy_into_input_dir(source_path: str, project: str = "") -> str:
     """把外部素材复制进 ComfyUI 输入目录，返回相对路径。
 
@@ -133,14 +173,7 @@ def copy_into_input_dir(source_path: str, project: str = "") -> str:
     relative_dir = project_subdir(project)
     target_dir = os.path.join(input_root(), *relative_dir.split("/"))
     os.makedirs(target_dir, exist_ok=True)
-    base = Path(source_path).name
-    stem = Path(base).stem
-    suffix = Path(base).suffix
-    candidate = base
-    index = 1
-    while os.path.exists(os.path.join(target_dir, candidate)):
-        candidate = f"{stem}_{index}{suffix}"
-        index += 1
+    candidate = unique_name(target_dir, Path(source_path).name)
     shutil.copy2(source_path, os.path.join(target_dir, candidate))
     return f"{relative_dir}/{candidate}"
 
@@ -155,16 +188,26 @@ def import_bytes_into_input_dir(data: bytes, filename: str, project: str = "") -
     relative_dir = project_subdir(project)
     target_dir = os.path.join(input_root(), *relative_dir.split("/"))
     os.makedirs(target_dir, exist_ok=True)
-    base = Path(str(filename or "")).name
-    stem = Path(base).stem
-    suffix = Path(base).suffix
-    candidate = base
-    index = 1
-    while os.path.exists(os.path.join(target_dir, candidate)):
-        candidate = f"{stem}_{index}{suffix}"
-        index += 1
+    candidate = unique_name(target_dir, Path(str(filename or "")).name)
     with open(os.path.join(target_dir, candidate), "wb") as handle:
         handle.write(data)
+    return f"{relative_dir}/{candidate}"
+
+
+def move_into_input_dir(source_path: str, filename: str, project: str = "") -> str:
+    """把暂存的文件**移动**进 ComfyUI 输入目录，返回相对路径。
+
+    大文件不能走 :func:`import_bytes_into_input_dir`：那会把整个文件读进内存，
+    500MB 的视频就能把内存吃爆。这里是移动（跨盘时 shutil.move 退化成复制 + 删除）。
+
+    只取文件名主干：暂存区传过来的名字不可信，挡路径穿越。
+    """
+
+    relative_dir = project_subdir(project)
+    target_dir = os.path.join(input_root(), *relative_dir.split("/"))
+    os.makedirs(target_dir, exist_ok=True)
+    candidate = unique_name(target_dir, filename)
+    shutil.move(str(source_path), os.path.join(target_dir, candidate))
     return f"{relative_dir}/{candidate}"
 
 
@@ -387,8 +430,10 @@ __all__ = [
     "import_bytes_into_input_dir",
     "input_root",
     "list_input_files",
+    "move_into_input_dir",
     "project_subdir",
     "resolve_browse_path",
     "resolve_browse_root",
     "resolve_input_path",
+    "unique_name",
 ]

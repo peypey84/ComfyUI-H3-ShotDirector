@@ -30,7 +30,11 @@ LEGACY_STATE = {
             "usage": {"character": ["a.png"], "ambient": ["b.mp3"]},
         }
     ],
-    "materials": {"pool": []},
+    "materials": {
+        "pool": [
+            {"id": "a.png", "kind": "image", "filename": "a.png", "alias": "主角"},
+        ]
+    },
 }
 
 
@@ -46,19 +50,33 @@ def test_prompt_text_backfills_one_row():
     assert shot["prompt_rows"][0]["start"] == 0.0
 
 
-def test_ambient_bucket_is_dropped_without_error():
+def test_legacy_usage_becomes_subjects():
+    """旧用途桶迁移成主体条目：character → 人/动物/物，名称＝素材别名。"""
+
     state = _legacy()
-    usage = state["shots"][0]["usage"]
-    assert "ambient" not in usage
-    assert usage["character"] == ["a.png"]
-    assert usage["background"] == []
+    shot = state["shots"][0]
+    assert "usage" not in shot
+    assert "usage_tweaks" not in shot
+    subjects = shot["subjects"]
+    assert len(subjects) == 1
+    assert subjects[0]["name"] == "主角"
+    assert subjects[0]["category"] == "people_animals_objects"
+    assert subjects[0]["pool_ids"] == ["a.png"]
+
+
+def test_ambient_bucket_is_dropped_without_error():
+    """旧 ambient 桶（参考背景声）直接丢掉，不报错、不迁移成主体。"""
+
+    state = _legacy()
+    subjects = state["shots"][0]["subjects"]
+    assert [item["pool_ids"] for item in subjects] == [["a.png"]]
 
 
 def test_new_fields_take_defaults():
     state = _legacy()
     shot = state["shots"][0]
     assert shot["camera"]["movement_focus"] == ""
-    assert shot["usage_tweaks"] == {}
+    assert isinstance(shot["subjects"], list)
     assert shot["production"]["audio_mode"] is None
     # 衔接方式与段间引导参数：逐镜默认**跟随全局**（None），
     # 具体默认值放在全局那一份上。
@@ -139,7 +157,7 @@ def test_shot_audio_override_beats_legacy_mute_boolean():
     assert config["mute"] is False
 
 
-def test_usage_tweaks_are_kept_per_pool_id():
+def test_legacy_tweaks_become_the_subject_description():
     state = st.parse_control_desk_state(
         {
             "schema": st.CONTROL_DESK_SCHEMA,
@@ -148,13 +166,24 @@ def test_usage_tweaks_are_kept_per_pool_id():
                     "id": "shot-1",
                     "mode": "T2VA",
                     "usage_tweaks": {"a.png": "戴墨镜", "": "空的丢掉"},
+                    "usage": {"character": ["a.png"]},
                 }
             ],
+            "materials": {
+                "pool": [
+                    {"id": "a.png", "kind": "image", "filename": "a.png", "alias": "主角"},
+                ]
+            },
         }
     )
-    assert state["shots"][0]["usage_tweaks"] == {"a.png": "戴墨镜"}
+    subjects = state["shots"][0]["subjects"]
+    assert len(subjects) == 1
+    assert subjects[0]["description"] == "戴墨镜"
 
 
-def test_default_state_has_no_ambient_bucket():
+def test_default_state_has_no_legacy_usage_fields():
     state = st.default_control_desk_state()
-    assert set(state["shots"][0]["usage"]) == {"character", "background"}
+    shot = state["shots"][0]
+    assert "usage" not in shot
+    assert "usage_tweaks" not in shot
+    assert shot["subjects"] == []

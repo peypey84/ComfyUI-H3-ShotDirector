@@ -82,26 +82,40 @@ def test_passthrough_keeps_row_text_verbatim():
     assert "[Shot 1]" not in prompt
 
 
-def test_camera_focus_lands_on_its_own_line_in_the_director_note():
+def test_camera_focus_lands_in_the_director_note():
     prompt = _prompt(
         prompt_rows=ROWS,
         camera_focus="焦点始终落在人物眼睛",
         camera_movement="缓慢推近",
     )
-    assert "\nCamera focus: 焦点始终落在人物眼睛\n" in prompt
     assert "Director note:" in prompt
+    assert "The camera pushes in." in prompt
+    assert "焦点始终落在人物眼睛" in prompt
+    assert "Camera focus:" not in prompt
 
 
-def test_camera_focus_is_mirrored_into_camera_control_ir():
-    prompt = _prompt(prompt_rows=ROWS, camera_focus="焦点始终落在人物眼睛")
-    assert "camera_control_ir:" in prompt
-    assert "focus=焦点始终落在人物眼睛" in prompt
+def test_camera_params_use_official_sentences_not_ir_labels():
+    """官方对齐后不再输出 camera_control_ir 与 Shot size:/Camera movement: 标签堆。"""
+
+    prompt = _prompt(
+        prompt_rows=ROWS,
+        shot_size="特写",
+        camera_movement="Arc Shot",
+        camera_speed="at slow speed",
+        motion_strength="with small amplitude",
+    )
+    assert "camera_control_ir:" not in prompt
+    assert "Shot size:" not in prompt
+    assert "Camera movement:" not in prompt
+    assert "The camera arcs around the subject with small amplitude at slow speed, framing a close-up." in prompt
+    assert "The subject's movement stays" not in prompt
 
 
-def test_camera_focus_alone_still_produces_a_control_block():
+def test_camera_focus_alone_still_lands_in_the_director_note():
     prompt = _prompt(prompt_rows=ROWS, camera_focus="焦点在眼睛")
-    assert "Camera focus: 焦点在眼睛" in prompt
-    assert "camera_control_ir:" in prompt
+    assert "焦点在眼睛" in prompt
+    assert "Camera focus:" not in prompt
+    assert "camera_control_ir:" not in prompt
 
 
 def test_official_sections_keep_their_names_and_order():

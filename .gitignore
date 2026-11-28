@@ -30,3 +30,7 @@ node_modules/
 .idea/
 Thumbs.db
 .DS_Store
+
+# 助手本地记忆与本机路径（不入库）
+.workbuddy/
+.last_backup_path.txt

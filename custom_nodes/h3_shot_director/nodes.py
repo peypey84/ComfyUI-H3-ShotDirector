@@ -77,6 +77,9 @@ from .h3_reference_pack import (
     ROLE_NONE_LABEL as _ROLE_NONE_LABEL,
 )
 from .h3_reference_pack import (
+    AUDIO_RETENTION_MARKERS,
+)
+from .h3_reference_pack import (
     AUDIO_ROLE_OPTIONS as _AUDIO_ROLE_OPTIONS,
 )
 from .h3_reference_pack import (
@@ -668,7 +671,7 @@ class H3SDH3StoryboardPromptBuilder(io.ComfyNode):
                 ),
                 io.Combo.Input(
                     "motion_strength",
-                    display_name="人物动作幅度",
+                    display_name="运镜幅度",
                     options=list(MOTION_STRENGTH_CHOICES),
                     default=MOTION_STRENGTH_CHOICES[0],
                 ),
@@ -782,7 +785,7 @@ class H3SDReferenceImageUpload(io.ComfyNode):
                     options=list(_IMAGE_ROLE_OPTIONS),
                     default=_ROLE_NONE_LABEL,
                     tooltip=(
-                        "用途由工作台的「参考人物 / 参考背景」两行决定；"
+                        "用途由工作台的「主体」条目决定（主体类型 + 描述 + 绑定的参考图）；"
                         "留空时这张图只占一个 <Picture N> 编号，不产生任何定义句。"
                     ),
                 ),
@@ -867,6 +870,18 @@ class H3SDReferenceAudioUpload(io.ComfyNode):
                         "留空时这段声音只占一个 <Audio N> 编号，不产生任何定义句。"
                     ),
                 ),
+                io.Combo.Input(
+                    "retention",
+                    display_name="保留标记（空＝按角色自动）",
+                    options=["", *AUDIO_RETENTION_MARKERS],
+                    default="",
+                    advanced=True,
+                    tooltip=(
+                        "官方音频保留四档：fully_copy / partially_copy / reference / weak_reference。"
+                        "工作台「声音与配乐 → 参考声音」选了档位就从这里传进来；"
+                        "留空时按参考用途自动推导。"
+                    ),
+                ),
             ],
             outputs=[
                 H3_AUDIO_REFERENCE_ITEM.Output(display_name="参考声音与启用状态"),
@@ -875,7 +890,7 @@ class H3SDReferenceAudioUpload(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, audio, bound_subject_alias="", alias="", role=_ROLE_NONE_LABEL):
+    def execute(cls, audio, bound_subject_alias="", alias="", role=_ROLE_NONE_LABEL, retention=""):
         filename = str(audio)
         bound_alias = str(bound_subject_alias or "").strip()
         if bound_alias and not bound_alias.startswith("@"):
@@ -891,6 +906,7 @@ class H3SDReferenceAudioUpload(io.ComfyNode):
                     f"参考声音时长为{duration_seconds:.2f}秒；H3要求每段为2到15秒"
                 )
             audio_data = {"waveform": waveform.unsqueeze(0), "sample_rate": sample_rate}
+        marker = str(retention or "").strip()
         item = {
             "schema": "h3sd-h3/reference-audio-item-v1.0",
             "audio": audio_data,
@@ -900,13 +916,25 @@ class H3SDReferenceAudioUpload(io.ComfyNode):
             "bound_subject_alias": bound_alias,
             "alias": str(alias or "").strip(),
             "role": _role_from_label(role),
+            # 逐路保留标记：空串＝按角色自动推导（由 build_reference_pack 决定）。
+            "retention": marker if marker in AUDIO_RETENTION_MARKERS else "",
         }
         return io.NodeOutput(item, audio_data)
 
     @classmethod
-    def fingerprint_inputs(cls, audio, bound_subject_alias="", alias="", role=_ROLE_NONE_LABEL):
+    def fingerprint_inputs(
+        cls,
+        audio,
+        bound_subject_alias="",
+        alias="",
+        role=_ROLE_NONE_LABEL,
+        retention="",
+    ):
         filename = str(audio)
-        extra = f":{str(bound_subject_alias or '').strip()}:{str(alias or '').strip()}:{str(role or '')}"
+        extra = (
+            f":{str(bound_subject_alias or '').strip()}:{str(alias or '').strip()}"
+            f":{str(role or '')}:{str(retention or '').strip()}"
+        )
         if filename == _NO_AUDIO_SELECTED:
             return f"empty{extra}"
         path = folder_paths.get_annotated_filepath(filename)
@@ -1016,6 +1044,8 @@ class H3SDThreeReferenceAudioManager(io.ComfyNode):
                     "role": role,
                     "bound_alias": bound_alias,
                     "slot": source_slot,
+                    # 逐路保留标记一路透传到参考包（空串＝按角色自动推导）。
+                    "retention": str(item.get("retention") or ""),
                 }
             )
         if total_duration > _MAX_REFERENCE_TOTAL_SECONDS + 1e-6:
@@ -1916,8 +1946,18 @@ def _trim_h3_audio_video_duration(images, audio, target_seconds, *, minimum, max
     sample_rate = int(audio["sample_rate"])
     waveform = audio["waveform"]
     keep_samples = max(1, math.ceil((keep_frames / 24) * sample_rate))
-    if int(waveform.shape[-1]) < keep_samples:
-        raise ValueError("声音长度短于目标画面，无法同步裁切")
+    available_samples = int(waveform.shape[-1])
+    # 声音比目标画面短：**补静音**，不要把整轮拖垮。
+    # 这一镜是按用户设定的目标时长出片的，画面不能因此变短；
+    # 声音缺的那一截补静音即可，和「无音轨→静音成片」是同一套降级口径。
+    # 以前这里直接 raise：一镜的声音差 0.1 秒，整轮批量生成就全断了
+    # （实机：第 2 镜 3 秒目标、声音短了一点 → ValueError → 本镜进度条停在 85%，
+    #   总进度被报错清零，第 2 镜连成片都没落盘）。
+    padded_samples = max(0, keep_samples - available_samples)
+    if padded_samples:
+        pad_shape = list(waveform.shape)
+        pad_shape[-1] = padded_samples
+        waveform = torch.cat([waveform, waveform.new_zeros(pad_shape)], dim=-1)
     trimmed_audio = dict(audio)
     trimmed_audio["waveform"] = waveform[..., :keep_samples]
     return trimmed_images, trimmed_audio, {
@@ -1926,6 +1966,9 @@ def _trim_h3_audio_video_duration(images, audio, target_seconds, *, minimum, max
         "delivered_seconds": round(keep_frames / 24, 6),
         "fps": 24,
         "audio_samples": keep_samples,
+        # 报告里写清楚声音原本多长、补了多少静音，别让「补出来的静音」没账可查。
+        "audio_source_samples": available_samples,
+        "padded_samples": padded_samples,
     }
 
 

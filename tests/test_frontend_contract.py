@@ -144,7 +144,7 @@ def test_state_mirror_has_the_new_fields():
     """前端的状态镜像必须与后端逐字段对齐，否则界面与运行期会漂移。"""
 
     common = _read("h3sd_common.js")
-    for field in ("prompt_rows", "movement_focus", "usage_tweaks", "audio_mode"):
+    for field in ("prompt_rows", "movement_focus", "subjects", "audio_mode"):
         assert field in common, f"h3sd_common.js 缺少 {field}"
 
 
@@ -166,9 +166,9 @@ def test_new_fields_are_wired_end_to_end():
     # 运镜焦点：状态镜像 + 主界面的运镜两栏。
     assert "movement_focus" in common
     assert "movement_focus" in main
-    # 素材微调：状态镜像 + 两栏面板。
-    assert "usage_tweaks" in common
-    assert "usage_tweaks" in usage
+    # 主体清单：状态镜像 + 主体面板。
+    assert "subjects" in common
+    assert "subjects" in usage
     # 声音三态：状态镜像 + 主界面（全局 + 逐镜）。
     assert "audio_mode" in common
     assert "audio_mode" in main
@@ -250,3 +250,88 @@ def test_pool_panel_uses_the_meta_output_root():
 
     pool = _read("h3sd_pool.js")
     assert "/h3sd/meta" in pool or "PROJECT_OWNED_PREFIX" in pool
+def test_subject_panel_add_and_remove_touch_the_dom():
+    """主体清单的增删行必须自己动 DOM。
+
+    面板是**一次性构建**的：编辑器不会整体重画（重画会把刚展开的下拉
+    清单关掉，多选就点不下去了），所以「＋添加主体」「删除主体」都要
+    自己把行插进去 / 摘掉——只往数组里 push / splice 的话界面不会有任何
+    变化，用户看到的就是「按钮点了没反应」。
+    """
+
+    usage = _read("h3sd_usage.js")
+    assert "list.appendChild(node.wrap)" in usage, "添加主体没有把新行插进面板"
+    assert "node.wrap.remove()" in usage, "删除主体没有把这一行从面板摘掉"
+    # 增删之后都要重算编号：只有有效主体（有描述或绑定图）才占 <Subject N>。
+    assert usage.count("refreshNumbers()") >= 4, "增删行之后没有重算编号"
+
+
+def test_subject_mentions_carry_a_thumbnail():
+    """@ 菜单里主体也要有缩略图：取它绑定的第一张参考图。"""
+
+    common = _read("h3sd_common.js")
+    assert 'filename: bound[0]?.filename ?? ""' in common, "主体候选没有取绑定的第一张图当缩略图"
+    block = common.split('if (entry.kind === "subject") {')[1].split("} else if")[0]
+    assert "viewUrl(entry.filename)" in block, "主体在 @ 菜单里没有渲染缩略图"
+    assert 'media.append(el("span", "", "主"))' in block, "没绑图的主体应该退回占位「主」"
+
+
+def test_mention_fragment_only_takes_the_last_at():
+    """@ 片段只认**最后一个** @：选完一个引用再接着敲 @ 时，菜单要还能弹。
+
+    选完主体后光标紧贴别名末尾（"@heroine"），用户再敲一个 @ 就是
+    "@heroine@"——整段会一起匹配上，查询词变成 "heroine@"，匹配不到任何
+    候选，菜单再也不弹。
+    """
+
+    common = _read("h3sd_common.js")
+    assert 'whole.lastIndexOf("@")' in common, "mention 片段没有只取最后一个 @ 之后的查询词"
+
+
+def test_prompt_box_regrows_after_it_enters_the_dom():
+    """提示词框进 DOM 后要按内容撑高：切换分镜会重建框。
+
+    建框的时候它还没进 DOM，量不到 scrollHeight，高度会停在一行；
+    多行内容切回来就看不见了。所以建框时先按内容行数给足 rows，
+    进 DOM 后再按实际内容校准一次。
+    """
+
+    common = _read("h3sd_common.js")
+    assert "const contentRows" in common, "建框时没有按内容行数给足高度"
+    assert "if (width && width !== lastWidth) {" in common, "进 DOM 后没有按宽度变化重新撑高"
+
+def test_sound_sections_are_compact_and_blank_means_na():
+    """两段声音：默认一行、留空＝N/A、「写 N/A」按钮下线；抽屉按两列排。"""
+
+    main = _read("h3_shot_director.js")
+    # 「写 N/A」快捷下线：留空就等于 N/A。
+    assert '"写 N/A"' not in main
+    # 文本框默认一行（要写长了可以自己往下拖）。
+    assert "rows: 1" in main
+    assert ".h3sd-sound-box .h3sd-smalltext{min-height:0}" in main
+    # 空的时候徽标直接显示 N/A，不显示没意义的「0/N 句」。
+    assert 'badge.textContent = raw ? `${count}/${limit} 句` : "N/A";' in main
+    # 排列：声音模式 + 参考来源同一行，两段声音同一行，逐路保留档独占一行。
+    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
+    assert "soundGrid.append(modeField, sourceAudioBox, audioMarksField)" in main
+    # 官方口径进问号提示。
+    assert "官方原文：1–4 个英文句子" in main
+    assert "官方原文：1–3 个英文句子" in main
+    assert "留空＝输出 N/A" in main
+
+def test_generate_mode_shares_the_same_source_audio_picker():
+    """生成声音模式也要挂「参考声音来源」下拉（与使用原声同一个控件、同一份候选）。"""
+
+    main = _read("h3_shot_director.js")
+    common = _read("h3sd_common.js")
+    # 两种模式各有一个标签，但用的是同一段下拉代码与同一份候选。
+    assert 'field("原声轨来自"' in main
+    assert 'field("参考声音来源"' in main
+    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
+    # 显式选择（不回退）是共用件里的独立一份：生成声音的「主参考」用它。
+    assert "export function sourceAudioSelection" in common
+    assert "sourceAudioSelection" in main
+    # 生成声音模式下复用两档置灰不可选。
+    assert "生成声音用不到" in main
+    # 生成声音模式也要告警（主参考那一路不可用）。
+    assert 'if (mode === "generate")' in common

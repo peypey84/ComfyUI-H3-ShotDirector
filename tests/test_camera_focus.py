@@ -46,7 +46,7 @@ def test_camera_focus_is_in_detailed_description():
     assert "detailed_description:" in prompt
 
 
-def test_camera_focus_line_and_ir_line():
+def test_camera_focus_is_written_as_free_text():
     prompt = core.build_balanced_chinese_prompt(
         mode="T2VA",
         input_mode="标准导演（推荐）",
@@ -54,8 +54,9 @@ def test_camera_focus_line_and_ir_line():
         content="人物推门进来",
         camera_focus="焦点始终落在人物眼睛",
     ).prompt
-    assert "Camera focus: 焦点始终落在人物眼睛" in prompt
-    assert "focus=焦点始终落在人物眼睛" in prompt
+    assert "焦点始终落在人物眼睛" in prompt
+    assert "Camera focus:" not in prompt
+    assert "camera_control_ir:" not in prompt
 
 
 def test_camera_focus_compiles_mentions():
@@ -72,7 +73,8 @@ def test_camera_focus_compiles_mentions():
         reference_pack=pack,
         camera_focus="焦点落在 @主角 的眼睛",
     ).prompt
-    assert "Camera focus: 焦点落在 <Picture 1> 的眼睛" in prompt
+    assert "焦点落在 <Picture 1> 的眼睛" in prompt
+    assert "Camera focus:" not in prompt
 
 
 def test_usage_tweak_appends_refine_clause():

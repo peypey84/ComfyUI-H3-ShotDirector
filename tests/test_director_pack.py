@@ -57,9 +57,22 @@ def _state() -> dict:
                     {"start": 0.0, "end": 2.5, "text": "开场全景"},
                     {"start": 2.5, "end": 5.0, "text": "切到近景"},
                 ],
-                "camera": {"movement_focus": "焦点落在眼睛"},
-                "usage": {"character": ["m1"], "background": []},
-                "usage_tweaks": {"m1": "戴墨镜"},
+                "camera": {
+                    "movement_focus": "焦点落在眼睛",
+                    "shot_size": "特写",
+                    "movement": "Arc Shot",
+                    "speed": "at slow speed",
+                    "motion_strength": "with small amplitude",
+                },
+                "subjects": [
+                    {
+                        "id": "s1",
+                        "name": "女主角",
+                        "category": "people_animals_objects",
+                        "description": "戴墨镜",
+                        "pool_ids": ["m1"],
+                    }
+                ],
                 "production": {"audio_mode": "mute"},
                 "continuity": {
                     # 首镜没有上一镜可承接：这里用「独立分镜」，
@@ -113,11 +126,29 @@ def test_round_trip_keeps_camera_focus():
     assert merged["shots"][0]["camera"]["movement_focus"] == "焦点落在眼睛"
 
 
-def test_round_trip_keeps_usage_tweaks():
+def test_round_trip_keeps_camera_params():
+    """镜头设定五个参数都要跟着导演包往返。"""
+
     merged, _report = _round_trip()
-    tweaks = merged["shots"][0]["usage_tweaks"]
-    assert len(tweaks) == 1
-    assert list(tweaks.values()) == ["戴墨镜"]
+    camera = merged["shots"][0]["camera"]
+    assert camera["shot_size"] == "特写"
+    assert camera["movement"] == "Arc Shot"
+    assert camera["speed"] == "at slow speed"
+    assert camera["motion_strength"] == "with small amplitude"
+    assert camera["movement_focus"] == "焦点落在眼睛"
+
+
+def test_round_trip_keeps_subjects():
+    merged, _report = _round_trip()
+    subjects = merged["shots"][0]["subjects"]
+    assert len(subjects) == 1
+    assert subjects[0]["name"] == "女主角"
+    assert subjects[0]["category"] == "people_animals_objects"
+    assert subjects[0]["description"] == "戴墨镜"
+    # 绑定的素材 id 要指向本机素材池里真实存在的那一份。
+    pool_ids = {entry["id"] for entry in merged["materials"]["pool"]}
+    assert len(subjects[0]["pool_ids"]) == 1
+    assert subjects[0]["pool_ids"][0] in pool_ids
 
 
 def test_round_trip_keeps_continuity_parameters():
@@ -142,6 +173,35 @@ def test_round_trip_keeps_global_audio_mode():
     assert merged["globals"]["audio_mode"] == "source"
 
 
+def test_round_trip_keeps_source_audio_selection():
+    """「原声轨来自」的新值域（video:N / audio:N）要原样往返。"""
+
+    state = st.parse_control_desk_state(_state())
+    state["shots"][0]["sound"]["source_audio"] = "video:2"
+    payload, report = pack.export_pack(state, "短片")
+    assert report["ok"], report
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["sound"]["source_audio"] == "video:2"
+
+
+def test_export_keeps_follow_global_as_follow():
+    """``audio_mode = null`` 是「跟随全局」：导出写成空串，导入后仍是 null。"""
+
+    import io
+    import json
+    import zipfile
+
+    state = st.parse_control_desk_state(_state())
+    state["shots"][0]["production"]["audio_mode"] = None
+    payload, report = pack.export_pack(state, "短片")
+    assert report["ok"], report
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        group = json.loads(archive.read("asset_groups/01/group.json").decode("utf-8"))
+    assert group["audio_mode"] == ""
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["production"]["audio_mode"] is None
+
+
 def test_round_trip_keeps_the_material_in_the_pool():
     merged, _report = _round_trip()
     pool = merged["materials"]["pool"]
@@ -162,7 +222,8 @@ def test_exported_group_carries_the_new_fields():
         second = json.loads(archive.read("asset_groups/02/group.json").decode("utf-8"))
     assert len(group["prompt_rows"]) == 2
     assert group["camera"]["movement_focus"] == "焦点落在眼睛"
-    assert group["usage_tweaks"]
+    assert group["subjects"]
+    assert group["subjects"][0]["name"] == "女主角"
     assert group["audio_mode"] == "mute"
     # 续镜档与上下文参数在第二镜上。
     assert second["continuity"]["mode"] == "高级多参续镜"

@@ -10,13 +10,17 @@
  */
 
 import {
+  MEDIA_ACCEPT,
   PRODUCT_META,
+  acceptForKind,
   alertDialog,
   button,
   confirmDialog,
   el,
   ensureModalStyles,
   h3sdPost,
+  mediaKindOfFile,
+  openProgressDialog,
   projectMaterialSubdir,
   releaseMaterialSlot,
   removeMaterialsFromState,
@@ -173,36 +177,95 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
   async function pickFiles() {
     const input = el("input");
     input.type = "file";
-    input.accept = targetKind
-      ? ({ image: "image/*", video: "video/*", audio: "audio/*" }[targetKind] || "image/*,video/*,audio/*")
-      : "image/*,video/*,audio/*";
+    // 扩展名清单：浏览器把图 / 视 / 声合成**一个**「自定义文件」筛选条目，
+    // 一次能混着勾三类（MIME 通配会被拆成三个条目、默认只显示第一种）。
+    // 替换模式只收本类型。
+    input.accept = targetKind ? acceptForKind(targetKind) : MEDIA_ACCEPT;
     // 替换模式只收一个文件：一次传几个，不知道该替换哪一个。
     input.multiple = !target;
     input.addEventListener("change", async () => {
       const files = [...(input.files ?? [])];
       if (!files.length) return;
       uploadButton.disabled = true;
+      let progress = null;
       try {
         const subfolder = await projectMaterialSubdir(state.project?.name ?? "");
+        const project = state.project?.name ?? "";
         let pool = state.materials?.pool ?? [];
         const added = [];
-        for (const file of files) {
-          // 与左栏共用同一条上传流程：重名去重 → 复制进项目文件夹 → 写进素材池。
-          const result = await uploadIntoPool(file, { kind: "", subfolder, pool });
-          pool = result.pool;
-          added.push(result.entry);
+        const skipped = [];
+        const failed = [];
+        for (let index = 0; index < files.length; index += 1) {
+          const file = files[index];
+          const kind = mediaKindOfFile(file);
+          if (!kind) {
+            skipped.push(file.name);
+            continue;
+          }
+          try {
+            // 与左栏共用同一条上传流程：重名去重 → 复制进项目文件夹 → 写进素材池。
+            const result = await uploadIntoPool(file, {
+              kind,
+              subfolder,
+              pool,
+              project,
+              onChunked: ({ file: chunked, total, chunkSize }) => {
+                progress?.close();
+                progress = openProgressDialog({
+                  title: "文件较大，正在分片上传",
+                  note: [
+                    `${chunked.name}（${(total / 1048576).toFixed(1)} MB）超过服务端单次上传上限，`,
+                    `已自动改用分片上传：每片 ${(chunkSize / 1048576).toFixed(0)} MB，约 ${Math.ceil(
+                      total / chunkSize,
+                    )} 片。`,
+                    "传输完成前请不要关闭窗口。",
+                  ].join("\n"),
+                });
+              },
+              onProgress: (done, total) => {
+                const ratio = total ? done / total : 0;
+                progress?.update(
+                  `正在上传 ${file.name}（第 ${index + 1} / ${files.length} 个）· ${(
+                    done / 1048576
+                  ).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB（${Math.round(ratio * 100)}%）`,
+                  ratio,
+                );
+              },
+            });
+            pool = result.pool;
+            added.push(result.entry);
+          } catch (error) {
+            failed.push({ name: file.name, reason: error?.message ?? String(error) });
+          }
         }
         state.materials.pool = pool;
         onChange?.(state);
         renderList();
-        footNote.textContent = `已上传 ${added.length} 项到项目文件夹`;
+        footNote.textContent = `已上传 ${added.length} 项到项目文件夹${
+          skipped.length ? `（跳过 ${skipped.length} 项不支持的类型）` : ""
+        }`;
         // 替换模式：上传的就是这一份，直接落到目标槽位。
         if (target && added.length === 1) {
           await applyToTarget(added[0]);
         }
+        if (failed.length || skipped.length) {
+          const lines = [];
+          if (failed.length) {
+            lines.push("这些没能传上去：");
+            for (const item of failed) lines.push(`· ${item.name}：${item.reason}`);
+          }
+          if (skipped.length) {
+            if (lines.length) lines.push("");
+            lines.push("不支持的文件类型（已跳过）：");
+            for (const name of skipped) lines.push(`· ${name}`);
+          }
+          await alertDialog({ title: "上传完成，有几项没进去", message: lines.join("\n") });
+        }
       } catch (error) {
         await alertDialog({ title: "上传失败", message: `上传失败：${error?.message ?? error}` });
       } finally {
+        progress?.close();
+        progress = null;
         uploadButton.disabled = false;
       }
     });

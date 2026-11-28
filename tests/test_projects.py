@@ -144,8 +144,15 @@ def test_delete_project_leaves_other_projects_openable():
                             {"pool_id": "m2", "enabled": True},
                         ]
                     },
-                    "usage": {"character": ["m1"], "background": []},
-                    "usage_tweaks": {"m1": "保持侧脸"},
+                    "subjects": [
+                        {
+                            "id": "s1",
+                            "name": "主角",
+                            "category": "people_animals_objects",
+                            "description": "保持侧脸",
+                            "pool_ids": ["m1"],
+                        }
+                    ],
                 }
             ],
             "materials": {
@@ -165,6 +172,5 @@ def test_delete_project_leaves_other_projects_openable():
     slots = shot["assets"]["images"]
     assert slots[0]["enabled"] is False and slots[0]["pool_id"] == ""
     assert slots[1]["enabled"] is True and slots[1]["pool_id"] == "m2"
-    # 用途与微调里也不能再留着已删素材的 id。
-    assert "m1" not in (shot["usage"].get("character") or [])
-    assert "m1" not in (shot.get("usage_tweaks") or {})
+    # 主体条目里也不能再留着已删素材的 id。
+    assert shot["subjects"][0]["pool_ids"] == []

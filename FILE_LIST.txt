@@ -13,44 +13,47 @@ H3镜导台 / ShotDirector · 交付清单 v0.91
   custom_nodes/h3_shot_director/__init__.py  3.7 KB (3767 B)  sha256:17925a1c14b475bc19526b540b6e16b3437a89c5fc15058a7aea3f73fdc17691
   custom_nodes/h3_shot_director/brand.py  3.9 KB (3976 B)  sha256:679f1ab4f5d9dbdc5db3b603d4bbbb7e477c028be268672e59ac088b17417444
   custom_nodes/h3_shot_director/control_desk_continuity.py  3.8 KB (3910 B)  sha256:9feb5daf93059a0e1df12f8d9a8f5d991ee2493f85a99df8fc742f371e85e51f
-  custom_nodes/h3_shot_director/control_desk_director_pack.py  75.3 KB (77141 B)  sha256:26ca470808ecc94ad9d10ac5f499c01b445c522096009a3ac7c5c1bed821525d
-  custom_nodes/h3_shot_director/control_desk_graph.py  28.0 KB (28709 B)  sha256:3f67a6a7634a4d559c1106ad0e77e3602c99f2a1dc13fd5f9332aa5d9f4e5b1c
+  custom_nodes/h3_shot_director/control_desk_director_pack.py  80.1 KB (82009 B)  sha256:5d7ff9b8523f743e1a9f692aa9384dd837ca64f0476bf91dd364109b12da4e47
+  custom_nodes/h3_shot_director/control_desk_graph.py  28.5 KB (29147 B)  sha256:d6928d60298fe08dd1b9aa1c820fa9cdd08c53cdb3ab35d24af344ab2a0ac1ee
   custom_nodes/h3_shot_director/control_desk_library.py  17.0 KB (17378 B)  sha256:47418df2a653b81d0b9e0ce501a637517a0ec58d33ccfba6950ae8b855d4a481
-  custom_nodes/h3_shot_director/control_desk_materials.py  15.0 KB (15395 B)  sha256:87f2eeef1ab39fd0088850e0bdc71aa95a5fdd279a80244a7820c0611eceb4f4
+  custom_nodes/h3_shot_director/control_desk_materials.py  16.4 KB (16819 B)  sha256:639c3a18948ff650744c2ee4dad5c380871b63cf381bde8ac01f70a7a4d366e1
   custom_nodes/h3_shot_director/control_desk_memory.py  3.8 KB (3902 B)  sha256:e2eaff80015b6224f9ca1742798c7885c30b120dfcebf700feced991d77c5149
   custom_nodes/h3_shot_director/control_desk_models.py  18.3 KB (18772 B)  sha256:d9f8a6c1aacc89595ac8aac90120a9211d07330cbb3f846e5af943d4f92e26a0
   custom_nodes/h3_shot_director/control_desk_nodes.py  4.9 KB (5051 B)  sha256:0f0f2f93d5a646db5f54915ba70c39eee4a90e5f477657b0fbe7f1ae9eda6fa8
   custom_nodes/h3_shot_director/control_desk_outputs.py  9.2 KB (9439 B)  sha256:f33961f766827013b135224530fc230dd00d2e0238ccab2092b74dbcfeb920fa
-  custom_nodes/h3_shot_director/control_desk_projects.py  23.9 KB (24492 B)  sha256:6cb9cdc475c2551e0e62061f117ac33cf0e622e1f8999cad3da64f0f91b5f534
-  custom_nodes/h3_shot_director/control_desk_prompt.py  12.5 KB (12841 B)  sha256:07170097a3d58b11594057cfc2818fd86bd8663b59bd3e70308604c02dcfc917
-  custom_nodes/h3_shot_director/control_desk_state.py  88.4 KB (90494 B)  sha256:860eb622d16e3159a06af17a2d5b78be256c14804cf312301950c7ccfa68bcd0
-  custom_nodes/h3_shot_director/control_desk_upload.py  4.3 KB (4410 B)  sha256:0a0b8a7db667ec6d1dea58036ee80fbabc958ea3f99980248631a2ea764cfb23
-  custom_nodes/h3_shot_director/control_desk_workflow_export.py  26.0 KB (26666 B)  sha256:582feae7a9e6819c3cba782d9bf5b1351e1140551979e66666f24e287be59404
-  custom_nodes/h3_shot_director/core.py  73.0 KB (74801 B)  sha256:f273acf82db6937dd5dba289b8ea1c03f59979a6e263c260185a8a58937b19d5
-  custom_nodes/h3_shot_director/docs/导演包制作.md  20.0 KB (20525 B)  sha256:ced9663f0b24eaa9ca8cae8b5621bbdb98caaff9aae75079c73adaa1868658f7
-  custom_nodes/h3_shot_director/h3_five_mode_core.py  45.5 KB (46614 B)  sha256:d4bac53dca2e5e26e17feeb50a7658fe29e78d4f4360413044e355c5c4d8ab95
-  custom_nodes/h3_shot_director/h3_five_mode_nodes.py  103.2 KB (105652 B)  sha256:0f39acf3b049d009533ec50ea6a8a515cc53b673a2435d0c5572e270ce9a4f60
+  custom_nodes/h3_shot_director/control_desk_projects.py  24.5 KB (25090 B)  sha256:278128dc847dc2c33af6fabef922ab160f0b5ca701d6d8e874746f810067074d
+  custom_nodes/h3_shot_director/control_desk_prompt.py  17.5 KB (17944 B)  sha256:20231dff7219c4ad79839b17965bd51e7d84d658979a2c8af6a024620093f570
+  custom_nodes/h3_shot_director/control_desk_state.py  109.7 KB (112308 B)  sha256:b78ab4d7baf7297b5ead58a9aaf95db06e7a6c0ec7e11961853fbc61b599acfe
+  custom_nodes/h3_shot_director/control_desk_upload.py  6.5 KB (6642 B)  sha256:8b8c5fa61cad7c28ff604480d46754780659b86f0f4e88f64cd4f8e3cb65802b
+  custom_nodes/h3_shot_director/control_desk_workflow_export.py  26.1 KB (26678 B)  sha256:18fce0f443f27de55949c4aed6c2e04451843b041fc97ee7e5c2f6b6583b408f
+  custom_nodes/h3_shot_director/core.py  77.0 KB (78804 B)  sha256:11df7cd5dd0dcde333bb03033695e3b2dedf354f26fd949a703f347cb1735a55
+  custom_nodes/h3_shot_director/docs/official/VIDEO_PROMPT_WRITING_GUIDE_base_en.md  15.4 KB (15773 B)  sha256:2cfebc096a6e08370f288d468d90b60f7f9bcb938f94bf090816e910e48e75fc
+  custom_nodes/h3_shot_director/docs/official/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md  23.0 KB (23553 B)  sha256:1e574f356716ad55612247ffb7bbccbcdb484ad96599d63c7dca1af186b1fab7
+  custom_nodes/h3_shot_director/docs/官方提示词规范.md  27.4 KB (28101 B)  sha256:ff975e2f96a986e0a5ff7fbbf511f55ae724851b2caa3abe15ec16e2adaa90b0
+  custom_nodes/h3_shot_director/docs/导演包制作.md  23.6 KB (24216 B)  sha256:b6dc799bb714c402de321812b0781ed9a568572e37222ac9bb778062888b6320
+  custom_nodes/h3_shot_director/h3_five_mode_core.py  59.5 KB (60933 B)  sha256:77f46c2465902219e91412eaf469ea6a8e0bf3adf2f59c36e4244ad8152fc757
+  custom_nodes/h3_shot_director/h3_five_mode_nodes.py  107.0 KB (109536 B)  sha256:018f53311eb2a34d9d6bbb3f0e75af8213e6d5ee84d6ac52e457416cb379b146
   custom_nodes/h3_shot_director/h3_motion_context_nodes.py  10.7 KB (10947 B)  sha256:c98ab103b488a6f6d70a4b2b0f3735168b911b01b802e44605d4501d21fa9ad6
-  custom_nodes/h3_shot_director/h3_official_vocab.py  24.4 KB (24937 B)  sha256:999edef2777e23a5485da274126ff2109a022d870a1ad385dd331ba2d900dc17
-  custom_nodes/h3_shot_director/h3_reference_pack.py  16.1 KB (16513 B)  sha256:3c393be68237dd5055b2fdb5b1e531cca43041e301934cf4744fac587f3738cd
-  custom_nodes/h3_shot_director/http_routes.py  19.9 KB (20390 B)  sha256:408f603a0f0e3b4c0573f78e839553616be50ed8f7bc8df0c0c1f596a1f79c5b
+  custom_nodes/h3_shot_director/h3_official_vocab.py  30.9 KB (31681 B)  sha256:f903df4b06a06b13bf5befd20c7271d71f3f3e40bdc8e32a23d95ec5c63e9284
+  custom_nodes/h3_shot_director/h3_reference_pack.py  26.4 KB (27008 B)  sha256:9b4971029f79dd4636640beeca0ce523e7ef0c6d578ec969689fe46e5fbdc2d6
+  custom_nodes/h3_shot_director/http_routes.py  24.1 KB (24671 B)  sha256:4e17986877f08626abf46abbf9f2f2ae1ba8f8d11b249e1a1a726f5b8461f750
   custom_nodes/h3_shot_director/LICENSE  11.1 KB (11369 B)  sha256:cc685c7d6e78da3895e7e7010d04b2ab7646ecee37db21f783f06d11ca5ae3f4
-  custom_nodes/h3_shot_director/mention_core.py  4.1 KB (4163 B)  sha256:4d9034c497ad70c44236e3af063e336a66a10b010690c4a2e3b5a6cff7baceff
-  custom_nodes/h3_shot_director/nodes.py  106.4 KB (108983 B)  sha256:5d2eb72cb058c9db8c6fe96e2e4c37adce3bf9ab46b81ecbc340f8be547bdc0b
-  custom_nodes/h3_shot_director/README.md  22.7 KB (23254 B)  sha256:9f68b9a25154ded47f53dca67a09adf9c0234c4a5a65e8c1c03a8ce950a92f33
-  custom_nodes/h3_shot_director/tools/validate_pack.py  29.2 KB (29878 B)  sha256:0c59ba61f46cc1d6ff4ba5d78d2ebf6531ec3943d95d89af7a4826c416dc8da1
+  custom_nodes/h3_shot_director/mention_core.py  6.0 KB (6175 B)  sha256:45b0b245fb38dfc57c3be4fe2a16690025dfc028ba053c28259bc71032ed8a03
+  custom_nodes/h3_shot_director/nodes.py  108.6 KB (111212 B)  sha256:582ed42c5ce227adbbd8d09cb427d17b5db92448e314018cda1a83fac670149d
+  custom_nodes/h3_shot_director/README.md  23.8 KB (24330 B)  sha256:ed4d36c2d9ad0b4c686329bab069d1d6a0d2c7ea6991263676f6d11bf6485461
+  custom_nodes/h3_shot_director/tools/validate_pack.py  30.6 KB (31286 B)  sha256:8c17d52456248723b0cc2a92ee682f412d9f88d471cdc6436d4050be5107db11
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/__init__.py  1.4 KB (1389 B)  sha256:095157467eb7aedffd6ee3187390425fc2b15058c7fe8330d6c60eaf583e7605
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_context_patches.py  17.1 KB (17491 B)  sha256:9f653410be9542172ebb70536cec6113afdae0cccd4eaa828ed4dac069c63797
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_latent_continue.py  21.9 KB (22449 B)  sha256:2debfdae437fe1aa26e1bd6dc0f6b806760c8f8420f497421d5b25b8ca12d63d
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_motion_context.py  30.3 KB (31012 B)  sha256:f74317d701e7a250b4594fa58e990c962e12b16feeaaecdafc6eacec58505c6e
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/segment_continuity_bridge.py  18.9 KB (19319 B)  sha256:efdcd8673942e58ea2c7c99b56180bb606c574791c3265499bdacc59750b8f9b
-  custom_nodes/h3_shot_director/web/h3_shot_director.js  212.4 KB (217531 B)  sha256:5b43fd563566125bc66e5f35661ab81b07692796b304bc82f589d3836b59c8e5
-  custom_nodes/h3_shot_director/web/h3sd_common.js  117.7 KB (120484 B)  sha256:fe4d5bfe0abaf8ee350dd39370b8502beb6434849a30bfdf70f50d0d01663df8
+  custom_nodes/h3_shot_director/web/h3_shot_director.js  245.5 KB (251357 B)  sha256:a163a88564251ae5b2e4d4988157e50bf7d7732720b361d3c31e5213e455a752
+  custom_nodes/h3_shot_director/web/h3sd_common.js  156.8 KB (160608 B)  sha256:312731cf11f400b0c427d0d354ed0866768a8ba07ef602389f0902b2a418d1b5
   custom_nodes/h3_shot_director/web/h3sd_library.js  13.6 KB (13920 B)  sha256:2b8f4c050448ef25cecf917498d891b8499a46f3a4327e3f167656bd01fb82a0
   custom_nodes/h3_shot_director/web/h3sd_materials.js  9.4 KB (9616 B)  sha256:1269bfb66721a5c0701afab84e2fe2bbcb8865ec8c23c82023a662faa5e43633
-  custom_nodes/h3_shot_director/web/h3sd_pack.js  18.6 KB (19013 B)  sha256:d4c99d0edde77c11fe3979db4bf4541439e5617ea39e9ed10cf930f9d5b1c4b6
-  custom_nodes/h3_shot_director/web/h3sd_pool.js  19.1 KB (19550 B)  sha256:090d0d78df7c7f5ec0d2a1104bb48271de8ec35ece0212e9eb8aea649b6544cd
-  custom_nodes/h3_shot_director/web/h3sd_usage.js  12.9 KB (13196 B)  sha256:7c8cd7c634d7007588b3bb5e1fafa09412f6f9c8b22699776d9320482f813af0
+  custom_nodes/h3_shot_director/web/h3sd_pack.js  17.4 KB (17810 B)  sha256:bcc081b46de0972908000775bee8e67d3653b9ffbd4ea9ae2ea2338d9c51207a
+  custom_nodes/h3_shot_director/web/h3sd_pool.js  21.7 KB (22250 B)  sha256:b85c97232cbdb1df697ed6e169e918a79e4d0dfc3108cc9e9fe96950111f3ce8
+  custom_nodes/h3_shot_director/web/h3sd_usage.js  16.7 KB (17130 B)  sha256:e6757f7baa70e7cb7ec93770449080f05800b554aea77c90ce8cfc4bd63a06fc
 
 == 工作流（user/default/workflows/）==
   user/default/workflows/H3_多参音视频_完整工作流.json  23.6 KB (24170 B)  sha256:d92cc0f1051b0d3e704948d60e3dfd66ac9b453dd380020d94b6779b25845250

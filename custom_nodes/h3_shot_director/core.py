@@ -13,9 +13,33 @@ from typing import Any, Iterable, Mapping, Sequence
 
 try:
     from .brand import OUTPUT_ROOT
+    from .h3_official_vocab import (
+        CAMERA_AMPLITUDES,
+        CAMERA_MOTION_TYPES,
+        CAMERA_SPEEDS,
+        LEGACY_MOTION_IR_MAP,
+        LEGACY_MOVEMENT_MAP,
+        SHOT_SIZE_PHRASES,
+        normalise_amplitude,
+        normalise_motion_type,
+        normalise_shot_size,
+        normalise_speed,
+    )
     from .mention_core import compile_connected_mentions
 except ImportError:  # direct pure-module tests
     from brand import OUTPUT_ROOT  # type: ignore[no-redef]
+    from h3_official_vocab import (  # type: ignore[no-redef]
+        CAMERA_AMPLITUDES,
+        CAMERA_MOTION_TYPES,
+        CAMERA_SPEEDS,
+        LEGACY_MOTION_IR_MAP,
+        LEGACY_MOVEMENT_MAP,
+        SHOT_SIZE_PHRASES,
+        normalise_amplitude,
+        normalise_motion_type,
+        normalise_shot_size,
+        normalise_speed,
+    )
     from mention_core import compile_connected_mentions  # type: ignore[no-redef]
 
 
@@ -123,46 +147,61 @@ GRID_ORDER_CHOICES = (
     "从上到下、从左到右",
     "自定义顺序（写入自由提示词）",
 )
-CAMERA_MOVEMENT_CHOICES = (
-    "自动/未指定",
-    "固定机位",
-    "缓慢推近",
-    "快速推近",
-    "缓慢拉远",
-    "横向跟拍",
-    "环绕运镜",
-    "摇镜",
-    "俯冲运镜",
-    "升降运镜",
-    "手持跟随",
-    "一镜到底",
-)
-SHOT_SIZE_CHOICES = (
-    "自动/未指定",
-    "远景",
-    "全景",
-    "中景",
-    "半身",
-    "近景",
-    "特写",
-    "由远到近",
-    "由近到远",
-)
-CAMERA_SPEED_CHOICES = (
-    "自动/未指定",
-    "缓慢",
-    "正常",
-    "快速",
-    "先慢后快",
-    "先快后慢",
-)
-MOTION_STRENGTH_CHOICES = (
-    "自动/未指定",
-    "轻微",
-    "自然",
-    "明显",
-    "强烈",
-)
+#: 「不指定」这一档的字面量：所有镜头参数共用同一个词，界面与状态都认它。
+UNSPECIFIED_CHOICE = "自动/未指定"
+
+# 镜头参数的选项**一律从官方词表派生**（`h3_official_vocab` 是唯一源）：
+# 界面下拉、ComfyUI 节点 widget、状态校验、导演包导入都读这几张表，
+# 官方更新词表时只改 h3_official_vocab.py，不会各处漂移。
+#
+# 值＝官方词（进提示词原样用），中文只出现在 UI 标签层。
+CAMERA_MOVEMENT_CHOICES = (UNSPECIFIED_CHOICE, *CAMERA_MOTION_TYPES)
+CAMERA_SPEED_CHOICES = (UNSPECIFIED_CHOICE, *CAMERA_SPEEDS)
+CAMERA_AMPLITUDE_CHOICES = (UNSPECIFIED_CHOICE, *CAMERA_AMPLITUDES)
+# 景别官方没有词表（要求用自然语言描述取景），所以值仍是中文键——
+# 键名同时是 SHOT_SIZE_PHRASES 的 key，改键会丢老项目。
+SHOT_SIZE_CHOICES = (UNSPECIFIED_CHOICE, *SHOT_SIZE_PHRASES)
+#: **历史键名**：「运镜幅度」在节点 widget 与项目状态里一直叫 motion_strength，
+#: 改名会让老工作流和老项目失效，所以这里只做别名，语义等同官方 amplitude。
+MOTION_STRENGTH_CHOICES = CAMERA_AMPLITUDE_CHOICES
+
+
+def migrate_camera_choices(value: Any = None) -> dict[str, str]:
+    """把任意来源的镜头参数收成官方词：老值自动映射，认不出就回落「自动/未指定」。
+
+    老运镜词自带速度（「缓慢推近」＝推近＋慢速），所以映射时会拆出一个
+    *隐含速度*；用户自己没有明确选过速度时采纳它，明确选过（含「正常」＝官方
+    要求省略）就以用户为准。
+
+    状态解析与导演包导入共用这一份逻辑，避免两处各写一套迁移。
+    """
+
+    raw = value if isinstance(value, Mapping) else {}
+
+    movement_text = str(raw.get("movement") or "").strip()
+    implied_speed = ""
+    if movement_text in LEGACY_MOVEMENT_MAP:
+        movement_text, implied_speed = LEGACY_MOVEMENT_MAP[movement_text]
+    elif movement_text in LEGACY_MOTION_IR_MAP:
+        movement_text = LEGACY_MOTION_IR_MAP[movement_text]
+
+    speed_text = str(raw.get("speed") or "").strip()
+    if speed_text and speed_text != UNSPECIFIED_CHOICE:
+        # 用户明确设过速度：以用户为准（「正常」按官方口径＝省略，落回未指定）。
+        speed = normalise_speed(speed_text) or UNSPECIFIED_CHOICE
+    else:
+        speed = implied_speed or UNSPECIFIED_CHOICE
+
+    amplitude = normalise_amplitude(raw.get("motion_strength"))
+    if not amplitude:
+        amplitude = normalise_amplitude(raw.get("amplitude"))
+
+    return {
+        "shot_size": normalise_shot_size(raw.get("shot_size")) or UNSPECIFIED_CHOICE,
+        "movement": normalise_motion_type(movement_text) or UNSPECIFIED_CHOICE,
+        "speed": speed,
+        "motion_strength": amplitude or UNSPECIFIED_CHOICE,
+    }
 
 FRAME_SELECTION_MODES = (
     "自动：最适合续动作（推荐）",
@@ -1287,6 +1326,21 @@ def build_compact_h3_prompt(
 ) -> PromptBuildResult:
     """Build the simplified manga prompt and resolve real connected @mentions."""
 
+    # 老工作流里可能还存着旧中文档位（缓慢推近 / 轻微 …）：先按官方词表迁移，
+    # 再走下面的枚举校验，避免升级后老工作流一提交就报错。
+    migrated = migrate_camera_choices(
+        {
+            "shot_size": shot_size,
+            "movement": camera_movement,
+            "speed": camera_speed,
+            "motion_strength": motion_strength,
+        }
+    )
+    shot_size = migrated["shot_size"]
+    camera_movement = migrated["movement"]
+    camera_speed = migrated["speed"]
+    motion_strength = migrated["motion_strength"]
+
     if strategy not in PROMPT_STRATEGIES:
         raise ValueError(f"不支持的提示词模式：{strategy}")
     if shot_size not in SHOT_SIZE_CHOICES:
@@ -1312,7 +1366,7 @@ def build_compact_h3_prompt(
             ("景别", shot_size),
             ("运镜", camera_movement),
             ("镜头速度", camera_speed),
-            ("动作幅度", motion_strength),
+            ("运镜幅度", motion_strength),
         )
         if value != "自动/未指定"
     )
@@ -1519,6 +1573,20 @@ def build_h3_storyboard_prompt(
     It never changes the number of H3 reference-image inputs.
     """
 
+    # 与 build_compact_h3_prompt 共用同一份迁移：老中文档位 → 官方词。
+    migrated = migrate_camera_choices(
+        {
+            "shot_size": shot_size,
+            "movement": camera_movement,
+            "speed": camera_speed,
+            "motion_strength": motion_strength,
+        }
+    )
+    shot_size = migrated["shot_size"]
+    camera_movement = migrated["movement"]
+    camera_speed = migrated["speed"]
+    motion_strength = migrated["motion_strength"]
+
     if strategy not in PROMPT_STRATEGIES:
         raise ValueError(f"不支持的提示词模式：{strategy}")
     if shot_size not in SHOT_SIZE_CHOICES:
@@ -1554,7 +1622,7 @@ def build_h3_storyboard_prompt(
             ("景别", shot_size),
             ("运镜", camera_movement),
             ("镜头速度", camera_speed),
-            ("动作幅度", motion_strength),
+            ("运镜幅度", motion_strength),
         )
         if value != "自动/未指定"
     )

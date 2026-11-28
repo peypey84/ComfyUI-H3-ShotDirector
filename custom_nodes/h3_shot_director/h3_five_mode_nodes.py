@@ -60,7 +60,7 @@ from .h3_five_mode_core import (
     build_ref_chinese_prompt,
     validate_required_sections,
 )
-from .h3_reference_pack import build_reference_pack
+from .h3_reference_pack import build_reference_pack, select_source_audio
 from .nodes import (
     H3_AUDIO_REFERENCE_PACK,
     H3_REFERENCE_ITEM,
@@ -389,8 +389,17 @@ def _select_source_audio(
     reference_pack: Mapping[str, Any] | None = None,
     video_pack: Mapping[str, Any] | None = None,
     audio_pack: Mapping[str, Any] | None = None,
+    selection: Any = "",
 ) -> tuple[Any, dict[str, Any]]:
     """按「参考视频原声 → 独立参考音频」的优先级挑一条原声。
+
+    ``selection`` 是工作台存的 ``sound.source_audio``（``""`` / ``"video:N"`` / ``"audio:N"``）：
+
+    * ``video:N``：第 N 个**勾了「同时参考原声」的启用视频**（与提示词 ``<Audio k>`` 的编号
+      不是一回事——视频原声之间按顺序排 ``<Audio 1..k>``）；
+    * ``audio:N``：第 N 路**启用的独立参考声音**；
+    * 空串或指定路不可用：回退到原有优先级（第一条视频原声 → 第一路独立音频），
+      ``info["fallback"]`` 为真，报告里能看到 requested 与 token。
 
     返回 ``(音轨, 说明)``；没有可用原声时音轨是 ``None``，说明里带原因。
     音轨本身来自参考视频上传节点已经抽好的音频（勾了「同时参考原声」才有）
@@ -423,26 +432,46 @@ def _select_source_audio(
         "video_soundtrack": len(video_items),
         "standalone": len(standalone_items),
     }
-    if video_items:
-        key, audio = video_items[0]
-        info = dict((metadata.get("video_soundtrack") or [{}])[0])
+    requested = str(selection or "").strip()
+    # 选择规则与状态层 / 前端共用同一份（h3_reference_pack.select_source_audio）。
+    video_positions = [
+        int(match.group(0)) for key, _ in video_items if (match := re.search(r"[0-9]+$", str(key)))
+    ]
+    audio_positions = list(range(1, len(standalone_items) + 1))
+    picked = select_source_audio(requested, video_positions, audio_positions)
+
+    if picked["token_index"] and picked["kind"] == "video":
+        key, audio = video_items[picked["position"]]
+        soundtracks = metadata.get("video_soundtrack") or []
+        info = dict(soundtracks[picked["position"]] if picked["position"] < len(soundtracks) else {})
         info.update(
             {
                 "kind": "video_soundtrack",
                 "pack_key": key,
                 "source_label": "参考视频原声",
+                "requested": picked["requested"],
+                "fallback": picked["fallback"],
+                "token": f"<Audio {picked['token_index']}>",
                 "candidates": candidates,
             }
         )
         return audio, info
-    if standalone_items:
-        key, audio = standalone_items[0]
-        info = dict((metadata.get("standalone") or [{}])[0])
+    if picked["token_index"] and picked["kind"] == "audio":
+        key, audio = standalone_items[picked["position"]]
+        standalone_meta = metadata.get("standalone") or []
+        info = dict(
+            standalone_meta[picked["position"]]
+            if picked["position"] < len(standalone_meta)
+            else {}
+        )
         info.update(
             {
                 "kind": "standalone",
                 "pack_key": key,
                 "source_label": "独立参考音频",
+                "requested": picked["requested"],
+                "fallback": picked["fallback"],
+                "token": f"<Audio {picked['token_index']}>",
                 "candidates": candidates,
             }
         )
@@ -450,6 +479,8 @@ def _select_source_audio(
     return None, {
         "kind": "",
         "source_label": "",
+        "requested": picked["requested"],
+        "fallback": picked["fallback"],
         "candidates": candidates,
         "reason": (
             "参考素材里没有可用原声：参考视频没有勾选「同时参考原声」，"
@@ -784,7 +815,7 @@ def _balanced_prompt_inputs(mode: str):
         ),
         io.Combo.Input(
             "motion_strength",
-            display_name="人物动作幅度",
+            display_name="运镜幅度",
             options=list(MOTION_STRENGTH_CHOICES),
             default=MOTION_STRENGTH_CHOICES[0],
         ),
@@ -803,6 +834,13 @@ def _balanced_prompt_inputs(mode: str):
             default="",
             placeholder='[{"start":0.0,"end":2.5,"text":"第一段"},{"start":2.5,"end":5.0,"text":"第二段"}]',
         ),
+        io.String.Input(
+            "global_prompt_text",
+            display_name="全局提示词（工作台自动连接）",
+            multiline=True,
+            default="",
+            placeholder="全局提示词只能 @素材；主体名请写进分镜提示词里用。",
+        ),
     ]
     if mode == "Ref2VA":
         inputs.extend(
@@ -818,6 +856,16 @@ def _balanced_prompt_inputs(mode: str):
                     display_name="画格读取顺序",
                     options=list(GRID_ORDER_CHOICES),
                     default=GRID_ORDER_CHOICES[0],
+                ),
+                io.String.Input(
+                    "subjects",
+                    display_name="主体清单｜JSON",
+                    multiline=True,
+                    default="",
+                    placeholder=(
+                        '[{"name":"女主角","category":"people_animals_objects",'
+                        '"description":"long dark hair","picture_tokens":["<Picture 1>"]}]'
+                    ),
                 ),
             ]
         )
@@ -1207,6 +1255,16 @@ class H3SDH3SourceAudioTrack(io.ComfyNode):
                         "由调用方决定是否回退生成声音；勾选后直接报错中断。"
                     ),
                 ),
+                io.String.Input(
+                    "selection",
+                    display_name="原声轨选择（空＝自动）",
+                    default="",
+                    advanced=True,
+                    tooltip=(
+                        "空＝自动（参考视频原声优先）；video:N＝第 N 个启用参考视频的原声；"
+                        "audio:N＝第 N 路启用参考声音。"
+                    ),
+                ),
             ],
             outputs=[
                 io.Audio.Output(display_name="原声音轨"),
@@ -1215,8 +1273,10 @@ class H3SDH3SourceAudioTrack(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, reference_pack=None, video_pack=None, audio_pack=None, strict=False):
-        audio, info = _select_source_audio(reference_pack, video_pack, audio_pack)
+    def execute(cls, reference_pack=None, video_pack=None, audio_pack=None, strict=False, selection=""):
+        audio, info = _select_source_audio(
+            reference_pack, video_pack, audio_pack, selection=selection
+        )
         candidates = dict(info.get("candidates") or {})
         if audio is None:
             reason = str(info.get("reason") or "没有可用原声")
@@ -1685,6 +1745,16 @@ class H3SDH3RuntimeCore(io.ComfyNode):
                         "接了它就按它走，不再自己去参考包里找。"
                     ),
                 ),
+                io.String.Input(
+                    "source_audio_select",
+                    display_name="原声轨选择（空＝自动）",
+                    default="",
+                    advanced=True,
+                    tooltip=(
+                        "空＝自动（参考视频原声优先）；video:N＝第 N 个启用参考视频的原声；"
+                        "audio:N＝第 N 路启用参考声音。工作台按「声音与配乐 → 原声轨来自」自动写入。"
+                    ),
+                ),
             ],
             outputs=[H3_RUNTIME_PACK.Output(display_name="H3SD成片内核"), io.String.Output(display_name="内核报告")],
         )
@@ -1706,6 +1776,7 @@ class H3SDH3RuntimeCore(io.ComfyNode):
         mute=False,
         reference_pack=None,
         source_audio=None,
+        source_audio_select="",
         barrier=None,
     ):
         runtime_started = time.perf_counter()
@@ -1801,9 +1872,15 @@ class H3SDH3RuntimeCore(io.ComfyNode):
         source_track = source_audio
         if requested_audio_mode == AUDIO_MODE_SOURCE:
             if source_track is None and reference_pack:
-                source_track, source_info = _select_source_audio(reference_pack)
+                source_track, source_info = _select_source_audio(
+                    reference_pack, selection=source_audio_select
+                )
             elif source_track is not None:
-                source_info = {"kind": "connected", "source_label": "外部接入的原声音轨"}
+                source_info = {
+                    "kind": "connected",
+                    "source_label": "外部接入的原声音轨",
+                    "requested": str(source_audio_select or ""),
+                }
             if source_track is None:
                 # 取不到原声：回退生成声音，并把原因写进运行报告。
                 effective_audio_mode = AUDIO_MODE_GENERATE

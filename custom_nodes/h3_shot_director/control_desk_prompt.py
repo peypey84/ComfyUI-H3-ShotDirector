@@ -19,7 +19,7 @@ import json
 import re
 from typing import Any, Mapping
 
-from .control_desk_state import resolve_control_desk_plan
+from .control_desk_state import AUDIO_MODE_SOURCE, resolve_control_desk_plan
 from .h3_five_mode_core import build_balanced_chinese_prompt
 from .h3_reference_pack import build_reference_pack
 
@@ -61,15 +61,44 @@ def build_director_inputs(
     sound = config.get("sound") or {}
     # 静音镜头：环境声与配乐一律写 N/A，别让模型还带着声音意图却不出音轨。
     muted = bool(config.get("mute"))
+    audio_mode = str(config.get("audio_mode") or "")
+    source_token = str(config.get("source_audio_token") or "")
+    # 三种声音模式对这两段的语义完全不同（界面也按同一张表显隐）：
+    #
+    # * 生成声音：两段就是用户填的内容；
+    # * 使用原声：成片音轨被整条替换，用户填的「雨声/鼓点」写了也没用 ——
+    #   官方 ref 指南 §6 要求在这两段陈述与参考音频的复制关系，所以由系统按
+    #   实际选中的 <Audio N> 写复制关系句，**不读**那两个被隐藏的输入框；
+    # * 静音：两段都是 N/A。
+    if muted:
+        soundscape = "N/A"
+        music = "N/A"
+    elif audio_mode == "source" and str(entry.get("mode") or "Ref2VA") == "Ref2VA" and source_token:
+        soundscape = (
+            f"The complete soundtrack of {source_token} is reused as the final audio track, "
+            "including its ambience and physical action sounds."
+        )
+        music = (
+            f"No separate audience-only score is added; any music already present in "
+            f"{source_token} is reused as is."
+        )
+    elif audio_mode == "source":
+        # 基础模式没有参考音频 / 本镜取不到原声：运行期会回退成生成声音，
+        # 这里交空串给内核默认句，绝不把被隐藏的 environment / music 写进去。
+        soundscape = ""
+        music = ""
+    else:
+        soundscape = str(sound.get("environment") or "")
+        music = str(sound.get("music") or "")
 
     inputs: dict[str, Any] = {
         "duration_seconds": float(config["duration_seconds"]),
         "input_mode": INPUT_STYLE_TO_MODE.get(
             str(entry.get("input_style") or "natural"), "标准导演（推荐）"
         ),
-        "content": str(config.get("prompt_text") or ""),
-        "overall_soundscape": "N/A" if muted else str(sound.get("environment") or ""),
-        "non_diegetic_music": "N/A" if muted else str(sound.get("music") or ""),
+        "content": str(entry.get("prompt_text") or ""),
+        "overall_soundscape": soundscape,
+        "non_diegetic_music": music,
         "constraints": str(config.get("negative") or ""),
         "advanced_supplement": str(config.get("advanced_supplement") or ""),
         "shot_size": str(camera.get("shot_size") or "自动/未指定"),
@@ -78,7 +107,13 @@ def build_director_inputs(
         "motion_strength": str(camera.get("motion_strength") or "自动/未指定"),
         "camera_focus": str(camera.get("movement_focus") or ""),
         "prompt_rows": json.dumps(list(config.get("prompt_rows") or []), ensure_ascii=False),
+        "subjects": json.dumps(list(entry.get("subjects") or []), ensure_ascii=False),
+        # 全局提示词单独传：内核用**素材**别名表编译它（全局段不能 @主体）。
+        "global_prompt_text": str(config.get("global_prompt_text") or ""),
     }
+    if str(entry.get("mode") or "Ref2VA") != "Ref2VA":
+        # 主体只属于多参模式：基础模式的节点没有这个输入口。
+        inputs.pop("subjects", None)
     return inputs
 
 
@@ -120,6 +155,7 @@ def _preview_reference_pack(entry: Mapping[str, Any]) -> dict[str, Any]:
         images=list(references.get("images") or []),
         videos=list(references.get("videos") or []),
         audios=list(references.get("audios") or []),
+        subjects=list(entry.get("subjects") or []),
     )
 
 
@@ -144,7 +180,22 @@ def _kernel_prompt(
     return result.prompt, list(result.warnings)
 
 
-def _h3_compile(text: str, alias_to_token: Mapping[str, str]) -> tuple[str, list[str]]:
+def _matched_subject(raw: str, subject_aliases: Mapping[str, str]) -> str:
+    """这段 @ 引用命中的是不是某个主体名（全局作用域专用）。"""
+
+    for alias in sorted(subject_aliases, key=len, reverse=True):
+        if raw == alias or raw.startswith(alias):
+            return alias.lstrip("@")
+    return ""
+
+
+def _h3_compile(
+    text: str,
+    alias_to_token: Mapping[str, str],
+    *,
+    scope: str = "shot",
+    subject_aliases: Mapping[str, str] | None = None,
+) -> tuple[str, list[str]]:
     """把用户原文里的 ``@素材`` 换成 H3 官方标签（``<Picture 1>`` 等）。
 
     与内核 ``_compile_aliases`` 用**同一张别名表、同一套替换规则**，
@@ -183,7 +234,13 @@ def _h3_compile(text: str, alias_to_token: Mapping[str, str]) -> tuple[str, list
             end += 1
         raw = source[cursor:end]
         output.append(raw)
-        warnings.append(f"提示词里的 {raw} 没有对应的参考素材，H3 不会收到它")
+        subject_name = _matched_subject(raw, subject_aliases or {})
+        if scope == "global" and subject_name:
+            warnings.append(
+                f"全局提示词只能 @素材；『{subject_name}』是主体名，请写进分镜提示词里用"
+            )
+        else:
+            warnings.append(f"提示词里的 {raw} 没有对应的参考素材，H3 不会收到它")
         cursor = end
     return "".join(output), warnings
 
@@ -263,12 +320,18 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
 
     # H3 语法版：把 @别名 换成 <Picture N> 之类的官方标签（同一张别名表、同一套规则）。
     pack = _preview_reference_pack(entry)
-    alias_to_token = pack.get("alias_to_token") or {}
+    material_aliases = pack.get("alias_to_token") or {}
+    subject_aliases = pack.get("subject_alias_to_token") or {}
+    # 逐镜作用域：主体 + 素材（主体优先）；全局作用域：只有素材。
+    merged_aliases = {**material_aliases, **subject_aliases}
     h3_sections: list[dict[str, Any]] = []
     merge_warnings: list[str] = []
     for key, label in SECTION_ORDER:
         raw = values[key]
-        compiled, issues = _h3_compile(raw, alias_to_token)
+        if key == "global_prompt":
+            compiled, issues = _h3_compile(raw, material_aliases, scope="global", subject_aliases=subject_aliases)
+        else:
+            compiled, issues = _h3_compile(raw, merged_aliases)
         merge_warnings.extend(issues)
         h3_sections.append(
             {
@@ -292,8 +355,43 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
             if not filename:
                 continue
             token_map.append({"token": token, "kind": "关键帧", "alias": label, "filename": filename, "role": label})
+    for record in pack.get("subjects") or []:
+        token_map.append({
+            "token": str(record.get("token") or ""),
+            "kind": "主体",
+            "alias": str(record.get("name") or record.get("alias") or ""),
+            "filename": "",
+            "role": str(record.get("category") or ""),
+            "slot": int(record.get("index") or 0),
+        })
 
     prompt, warnings = _kernel_prompt(mode, director_inputs, entry)
+    problem = str(config.get("source_audio_problem") or "")
+    if problem == "base_mode":
+        warnings.append(
+            "「使用原声」只在多参模式有效：基础模式没有参考素材，运行期会回退成"
+            "「生成声音」，提示词按生成声音的默认声景/N/A 输出。"
+        )
+    elif problem == "none":
+        warnings.append(
+            "本镜选了「使用原声」，但没有任何可用的参考音频（参考视频没勾「同时参考原声」，"
+            "也没有启用的参考声音）；生成时会回退成「生成声音」，提示词按生成声音的默认写法输出"
+            "（不读已隐藏的声景/配乐）。"
+        )
+    elif problem == "selected_missing":
+        requested = str(config.get("source_audio_requested") or "")
+        token = str(config.get("source_audio_token") or "")
+        if str(config.get("audio_mode") or "") == AUDIO_MODE_SOURCE:
+            warnings.append(
+                f"指定的原声轨「{requested}」不可用（对应素材未启用或不存在），"
+                f"运行期会改用 {token}；提示词已按 {token} 书写。"
+            )
+        else:
+            # 生成声音：没有「原声轨」可回退，选中的那一路不存在就当没选。
+            warnings.append(
+                f"指定的主参考「{requested}」不可用（对应素材未启用或不存在），已忽略；"
+                "本镜不锁定主参考，各路参考声音按素材角色参与。"
+            )
     # 对齐指令行里要写「最后一镜的编号」，从正文里的 [Shot N] 取。
     shot_numbers = [int(item) for item in re.findall(r"\[Shot (\d+)\]", prompt or "")]
     shot_count = max(shot_numbers) if shot_numbers else 1

@@ -93,8 +93,69 @@ export const PRODUCT_META = {
   user_dirname: PROJECT_DIRNAME,
   node_prefix: "ShotDirector_",
   ui_schema: UI_SCHEMA,
-  usage_buckets: ["character", "background"],
-  usage_bucket_labels: { character: "参考人物", background: "参考背景" },
+  subject_categories: [
+    { value: "people_animals_objects", label: "人 / 动物 / 物", zh: "人 / 动物 / 物" },
+    { value: "scenes_backgrounds_environments", label: "场景 / 背景 / 环境", zh: "场景 / 背景 / 环境" },
+    { value: "clothing_props_interfaces_effects", label: "服装 / 道具 / 界面 / 效果", zh: "服装 / 道具 / 界面 / 效果" },
+    { value: "styles_actions_expressions_poses", label: "风格 / 动作 / 表情 / 姿态", zh: "风格 / 动作 / 表情 / 姿态" },
+  ],
+  /* 镜头设定抽屉的四个下拉（兜底）。值＝MiniMax H3 官方词，标签＝「中文 · 官方英文」。
+     真身只有一份：后端 h3_official_vocab.py，经 /h3sd/meta 的 camera_options 下发；
+     这里只是 meta 还没到时先把界面撑起来的同内容快照，tests/test_official_ui_vocab.py
+     会逐条比对两边，不许漂移。 */
+  camera_options: {
+    shot_size: [
+      { value: "自动/未指定", label: "自动/未指定" },
+      { value: "远景", label: "远景 · an extreme wide shot" },
+      { value: "全景", label: "全景 · a wide shot" },
+      { value: "中景", label: "中景 · a medium shot" },
+      { value: "半身", label: "半身 · a medium close-up" },
+      { value: "近景", label: "近景 · a close shot" },
+      { value: "特写", label: "特写 · a close-up" },
+      { value: "由远到近", label: "由远到近 · a wide shot that moves to a close-up" },
+      { value: "由近到远", label: "由近到远 · a close-up that opens to a wide shot" },
+    ],
+    motion: [
+      { value: "自动/未指定", label: "自动/未指定" },
+      { value: "Zoom In", label: "变焦推近（机身不动） · Zoom In" },
+      { value: "Zoom Out", label: "变焦拉远（机身不动） · Zoom Out" },
+      { value: "Push In", label: "推近（机身前进） · Push In" },
+      { value: "Pull Out", label: "拉远（机身后退） · Pull Out" },
+      { value: "Pan Left", label: "左摇（原地水平摇） · Pan Left" },
+      { value: "Pan Right", label: "右摇（原地水平摇） · Pan Right" },
+      { value: "Truck Left", label: "左横移（机身平移） · Truck Left" },
+      { value: "Truck Right", label: "右横移（机身平移） · Truck Right" },
+      { value: "Tilt Up", label: "上摇（原地垂直摇） · Tilt Up" },
+      { value: "Tilt Down", label: "下摇（原地垂直摇） · Tilt Down" },
+      { value: "Pedestal Up", label: "升镜（整机上升） · Pedestal Up" },
+      { value: "Pedestal Down", label: "降镜（整机下降） · Pedestal Down" },
+      { value: "Arc Shot", label: "环绕（绕主体走弧线） · Arc Shot" },
+      { value: "Tracking Shot", label: "跟拍（跟随运动主体） · Tracking Shot" },
+      { value: "Static Shot", label: "固定机位（机位与镜头都不动） · Static Shot" },
+      { value: "Shake Slightly", label: "轻微晃动 · Shake Slightly" },
+      { value: "Shake Strongly", label: "剧烈晃动 · Shake Strongly" },
+      { value: "POV", label: "主观视角（主体视点） · POV" },
+      { value: "Roll Clockwise", label: "顺时针滚转 · Roll Clockwise" },
+      { value: "Roll Counterclockwise", label: "逆时针滚转 · Roll Counterclockwise" },
+    ],
+    amplitude: [
+      { value: "自动/未指定", label: "自动/未指定" },
+      { value: "with small amplitude", label: "小幅度 · with small amplitude" },
+      { value: "with large amplitude", label: "大幅度 · with large amplitude" },
+    ],
+    speed: [
+      { value: "自动/未指定", label: "自动/未指定" },
+      { value: "at slow speed", label: "慢速 · at slow speed" },
+      { value: "at fast speed", label: "快速 · at fast speed" },
+    ],
+  },
+  /* 官方音频保留四档（兜底，真身在后端 h3_official_vocab.RETENTION_LABELS）。 */
+  retention_audio: [
+    { value: "fully_copy", label: "原样复用 · fully_copy", zh: "原样复用" },
+    { value: "partially_copy", label: "部分复用 · partially_copy", zh: "部分复用" },
+    { value: "reference", label: "仅作参考 · reference", zh: "仅作参考" },
+    { value: "weak_reference", label: "弱参考 · weak_reference", zh: "弱参考" },
+  ],
   audio_modes: ["generate", "source", "mute"],
   audio_mode_labels: { generate: "生成声音", source: "使用原声", mute: "静音" },
   continuity_modes: ["独立分镜", "多参续镜", "首帧续镜", "尾帧续镜", "高级多参续镜"],
@@ -137,6 +198,18 @@ export function applyProductMeta(meta) {
   PRODUCT_META.product_version = PRODUCT_VERSION;
   PRODUCT_META.release_version = RELEASE_VERSION;
   PRODUCT_META.output_root = PROJECT_DIRNAME;
+  if (Array.isArray(meta.subject_categories) && meta.subject_categories.length) {
+    PRODUCT_META.subject_categories = meta.subject_categories;
+  }
+  if (meta.camera_options && typeof meta.camera_options === "object") {
+    for (const key of Object.keys(PRODUCT_META.camera_options ?? {})) {
+      const next = meta.camera_options[key];
+      if (Array.isArray(next) && next.length) PRODUCT_META.camera_options[key] = next;
+    }
+  }
+  if (Array.isArray(meta.retention_audio) && meta.retention_audio.length) {
+    PRODUCT_META.retention_audio = meta.retention_audio;
+  }
   return true;
 }
 
@@ -164,6 +237,27 @@ export async function loadProductMeta() {
  *
  * @returns {string[]} 可接受的 schema 字面量
  */
+/**
+ * 主体类目选项（来自 /h3sd/meta 的 subject_categories）。
+ *
+ * 前端**不硬编码第二份词表**：官方四类只有后端那一份。
+ *
+ * @returns {Array<{value: string, label: string}>} 下拉选项
+ */
+export function subjectCategoryOptions() {
+  return (PRODUCT_META.subject_categories ?? []).map((item) => ({
+    value: String(item.value ?? ""),
+    label: String(item.zh ?? item.label ?? item.value ?? ""),
+  }));
+}
+
+/** 主体类目 key → 界面文案。 */
+export function subjectCategoryLabel(value) {
+  const key = String(value ?? "");
+  const found = subjectCategoryOptions().find((item) => item.value === key);
+  return found?.label ?? key;
+}
+
 export function acceptedStateSchemas() {
   return [...new Set([UI_SCHEMA, STATE_SCHEMA_FALLBACK, ...LEGACY_RENAMED_UI_SCHEMAS])];
 }
@@ -294,14 +388,6 @@ export const USAGE_BUCKET_KINDS = {
   character: ["image"],
   background: ["image"],
 };
-/** 主体参考素材的三档用途（「仅作参考」＝只占编号，不产生任何用途句）。 */
-export const USAGE_ROLE_OPTIONS = [
-  ["character", "参考人物"],
-  ["background", "参考背景"],
-  ["none", "仅作参考"],
-];
-/** 「仅作参考」的内部值：不属于任何一个用途桶。 */
-export const USAGE_ROLE_NONE = "none";
 
 export const ASPECTS = ["16:9 横屏", "9:16 竖屏", "1:1 方形", "4:3 横屏", "3:4 竖屏"];
 /* 与后端 control_desk_state.RESOLUTIONS 保持一致。768p 是 H3 的原生画布。 */
@@ -338,10 +424,32 @@ export const MODEL_COMPONENT_FIELDS = [
   ["lora_fl2va", "Turbo 加速权重（文生/首帧/首尾帧/尾帧 fl2va）"],
 ];
 export const REFERENCE_QUALITIES = ["match", "max"];
-export const SHOTS = ["自动/未指定", "远景", "全景", "中景", "半身", "近景", "特写", "由远到近", "由近到远"];
-export const MOVEMENTS = ["自动/未指定", "固定机位", "缓慢推近", "快速推近", "缓慢拉远", "横向跟拍", "环绕运镜", "摇镜", "俯冲运镜", "升降运镜", "手持跟随", "一镜到底"];
-export const SPEEDS = ["自动/未指定", "缓慢", "正常", "快速", "先慢后快", "先快后慢"];
-export const MOTIONS = ["自动/未指定", "轻微", "自然", "明显", "强烈"];
+/* 镜头设定下拉的四个选项组。**不在前端写词表**：一律经 /h3sd/meta 的
+   camera_options 取后端 h3_official_vocab 的官方词，标签是「中文 · 官方英文」。
+   值进状态、进提示词，都是官方写法（Push In / with small amplitude / at slow speed）。
+
+   为什么要用函数而不是常量数组：meta 是启动后异步拉的，常量在模块加载时
+   就定型了，会拿到兜底快照、永远不刷新；这里每次渲染现取，meta 一到就是官方最新。 */
+export function cameraOptions(key) {
+  const list = PRODUCT_META.camera_options?.[key] ?? [];
+  return list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]);
+}
+/** 景别：官方没有词表，值是中文键，标签带官方英文取景短语。 */
+export function shotSizeOptions() {
+  return cameraOptions("shot_size");
+}
+/** 运镜：官方 20 个 motion_type。 */
+export function motionOptions() {
+  return cameraOptions("motion");
+}
+/** 运镜幅度：官方 amplitude（小 / 大）。 */
+export function amplitudeOptions() {
+  return cameraOptions("amplitude");
+}
+/** 镜头速度：官方 speed（慢 / 快；正常速度官方要求省略＝不指定）。 */
+export function speedOptions() {
+  return cameraOptions("speed");
+}
 export const GRID_ORDERS = ["从左到右、从上到下", "从上到下、从左到右", "自定义顺序（写入自由提示词）"];
 export const N_GRIDS = ["不使用N宫格", "2宫格", "3宫格", "4宫格", "6宫格", "9宫格"];
 
@@ -917,6 +1025,11 @@ export function removeMaterialsFromState(state, filenames) {
         slot.enabled = false;
       }
     }
+    // 主体条目：绑定的素材没了，绑定关系也要摘掉。
+    for (const subject of item.subjects ?? []) {
+      if (!subject || typeof subject !== "object") continue;
+      subject.pool_ids = (subject.pool_ids ?? []).filter((id) => !dropped.has(id));
+    }
     if (!item.usage) item.usage = {};
     for (const bucket of ["character", "background"]) {
       item.usage[bucket] = (item.usage[bucket] ?? []).filter((id) => !dropped.has(id));
@@ -975,7 +1088,7 @@ export function mediaKindFor(tab) {
  *
  * 而 IMAGE_ROLES / VIDEO_ROLES / AUDIO_ROLES 是**提示词语义**：
  * 后端会把它们拼进「【已连接参考图】<Picture 1>：主角身份」这类角色说明，
- * 所以角色本身不能丢，只是不再拿它当界面上���标签。
+ * 所以角色本身不能丢，只是不再拿它当界面上的标签。
  */
 export const IMAGE_SLOT_LABELS = [
   "图片1", "图片2", "图片3", "图片4", "图片5",
@@ -1006,6 +1119,29 @@ export function slotLabel(group, index) {
 /* ------------------------------------------------------------------------ */
 /* 状态模型 v2                                                               */
 /* ------------------------------------------------------------------------ */
+
+/**
+ * 老版本给「禁止项」预填过的默认串。
+ *
+ * 这些字用户从没写过，是界面替他填的，一律按「未填」处理：
+ * 否则老项目一打开就凭空多出一段约束（而它会真的进提示词）。
+ */
+export const LEGACY_NEGATIVE_DEFAULTS = [
+  "人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印",
+  "人物复制、脸部漂移、肢体变形、武器重复、闪烁、字幕和水印",
+];
+
+/**
+ * 禁止项归一化：老默认串 → 空串，其它原样保留。
+ *
+ * @param {*} value 原始值
+ * @returns {string} 归一化后的禁止项
+ */
+export function normaliseNegative(value) {
+  const text = String(value ?? "");
+  return LEGACY_NEGATIVE_DEFAULTS.includes(text.trim()) ? "" : text;
+}
+
 export function defaultShot(index = 1) {
   return {
     id: `shot-${index}`,
@@ -1037,8 +1173,11 @@ export function defaultShot(index = 1) {
       context_redraw: null,
       keep_tail: null,
     },
-    sound: { enabled: true, environment: "", music: "" },
-    negative: "人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印",
+    // 声音与配乐：两个官方段（overall_soundscape / non_diegetic_music）
+    // ＋「使用原声」用哪一路（source_audio）＋ 逐路音频保留标记覆盖（audio_markers）。
+    sound: { environment: "", music: "", source_audio: "", audio_markers: ["", "", ""] },
+    // 禁止项：默认**留空**。这一栏整句拼进提示词，预填等于替用户写了约束。
+    negative: "",
     advanced_supplement: "",
     production: {
       duration_seconds: null,
@@ -1053,10 +1192,8 @@ export function defaultShot(index = 1) {
       // 声音覆盖：null＝跟随全局，取值 generate / source / mute。
       audio_mode: null,
     },
-    // 主体参考素材的用途桶。没有标注的素材只占编号，不产生任何用途句。
-    usage: { character: [], background: [] },
-    // 每份素材的微调提示词：{素材池 id: 微调文本}。
-    usage_tweaks: {},
+    // 主体清单：逐条添加（名称 / 类型 / 描述 / 绑定的参考图）。
+    subjects: [],
     // 导入来的导演稿原文，导出时原样带回。
     director_draft: "",
     assets: {
@@ -1141,8 +1278,7 @@ export function stateSignature(state) {
     production: shot?.production ?? {},
     continuity: shot?.continuity ?? {},
     director_draft: shot?.director_draft ?? "",
-    usage: shot?.usage ?? {},
-    usage_tweaks: shot?.usage_tweaks ?? {},
+    subjects: shot?.subjects ?? [],
     assets: shot?.assets ?? {},
   }));
   const pool = (state?.materials?.pool ?? []).map((entry) => ({
@@ -1218,6 +1354,58 @@ export function defaultState() {
 function mergeCamera(raw = {}) {
   const base = defaultShot().camera;
   return { ...base, ...(raw ?? {}) };
+}
+
+/* 官方音频保留四档（与后端 h3_reference_pack.AUDIO_RETENTION_MARKERS 同值）。
+   「原样复用 / 部分复用 / 仅作条件参考 / 弱参考」——逐路音频只能取这四档之一，
+   空串表示「按素材角色自动推导」。 */
+export const AUDIO_RETENTION_MARKERS = [
+  "fully_copy",
+  "partially_copy",
+  "reference",
+  "weak_reference",
+];
+
+/**
+ * 原声轨选择归一化（与后端 h3_reference_pack.normalise_source_audio 同值域）。
+ *
+ * 值域：``""``（自动）/ ``"video:N"``（第 N 个启用视频的原声）/ ``"audio:N"``（第 N 路声音）。
+ * 老项目存过 ``"1"/"2"/"3"``（第 N 路独立参考声音），这里迁移成 ``audio:N``。
+ *
+ * @param {*} value 任意历史值
+ * @returns {string} 规范值
+ */
+export function normaliseSourceAudio(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  if (!text) return "";
+  const digit = /^([1-9][0-9]*)$/.exec(text);
+  if (digit) {
+    const index = Number(digit[1]);
+    return index <= 3 ? `audio:${index}` : "";
+  }
+  const match = /^(video|audio):([1-9][0-9]*)$/.exec(text);
+  if (!match) return "";
+  const index = Number(match[2]);
+  return index <= 3 ? `${match[1]}:${index}` : "";
+}
+
+/**
+ * 声音归一化：丢掉历史死字段 ``enabled``，校验原声轨与逐路保留标记。
+ *
+ * @param {object} raw 状态里的 shot.sound
+ * @returns {{environment: string, music: string, source_audio: string, audio_markers: string[]}}
+ */
+function mergeSound(raw = {}) {
+  const markers = Array.isArray(raw?.audio_markers) ? raw.audio_markers : [];
+  return {
+    environment: String(raw?.environment ?? ""),
+    music: String(raw?.music ?? ""),
+    source_audio: normaliseSourceAudio(raw?.source_audio),
+    audio_markers: [0, 1, 2].map((index) => {
+      const marker = String(markers[index] ?? "").trim();
+      return AUDIO_RETENTION_MARKERS.includes(marker) ? marker : "";
+    }),
+  };
 }
 
 /**
@@ -1337,6 +1525,238 @@ export function continuityCandidates(mode, index = null, state = null) {
  * @param {object} state 总控台状态
  * @returns {Array<object>} 冲突列表
  */
+/* ------------------------------------------------------------------------ */
+/* 声音与配乐                                                                */
+/* ------------------------------------------------------------------------ */
+
+/** 音频保留标记的下拉选项（值＝官方标记，标签＝「中文 · 英文」）。 */
+export function audioMarkerOptions() {
+  const list = PRODUCT_META.retention_audio ?? [];
+  return [
+    ["", "按素材角色自动"],
+    ...list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]),
+  ];
+}
+
+/**
+ * 数句子：中英文句末标点与换行都断句；`N/A` / `none` 记 0 句。
+ *
+ * 与后端 `h3_five_mode_core.count_sentences` 同口径（官方声景 1–4 句、配乐 1–3 句）。
+ * 英文的「.」只在后面跟空白时才算句末，避免把 `00:04.500` 这种时间戳切碎。
+ *
+ * @param {string} value
+ * @returns {number}
+ */
+export function countSentences(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return 0;
+  if (["N/A", "NONE", "NA"].includes(text.toUpperCase().replace(/\.+$/, ""))) return 0;
+  return text
+    .split(/(?<=[.!?;])(?=\s)|[。！？；;]+|[\r\n]+/)
+    .map((part) => part.replace(/^[\s.,，、；;。]+|[\s.,，、；;。]+$/g, ""))
+    .filter(Boolean).length;
+}
+
+/** 这一镜能不能取到「原声」：有勾了原声的参考视频，或有启用的参考声音。 */
+export function audioSourceAvailable(shot) {
+  const assets = shot?.assets ?? {};
+  const videos = Array.isArray(assets.videos) ? assets.videos : [];
+  const audios = Array.isArray(assets.audios) ? assets.audios : [];
+  if (videos.some((slot) => slot?.enabled && slot?.include_audio)) return true;
+  return audios.some((slot) => slot?.enabled && String(slot?.pool_id ?? "").trim());
+}
+
+/** 本镜最终生效的声音模式（逐镜覆盖优先，其次全局）。 */
+export function effectiveAudioMode(state, shot) {
+  const own = shot?.production?.audio_mode;
+  if (own) return String(own);
+  return String(state?.globals?.audio_mode ?? "generate");
+}
+
+/**
+ * 本镜可作原声的候选，编号与提示词里的 ``<Video N>`` / ``<Audio N>`` 一致。
+ *
+ * 视频按**启用顺序**编 ``video:N``（与 ``<Video N>`` 同号），只有勾了「同时参考原声」
+ * 的才进候选；独立参考声音按启用顺序编 ``audio:N``，``token`` 是提示词里的
+ * ``<Audio k>``（视频原声排在前面）。规则与后端 ``h3_reference_pack`` 完全一致。
+ *
+ * @param {object} state
+ * @param {object} shot
+ * @returns {{videos: object[], audios: object[], soundtrackCount: number}}
+ */
+export function sourceAudioCandidates(state, shot) {
+  const assets = shot?.assets ?? {};
+  const videos = Array.isArray(assets.videos) ? assets.videos : [];
+  const audios = Array.isArray(assets.audios) ? assets.audios : [];
+  const videoCandidates = [];
+  let videoIndex = 0;
+  for (const slot of videos) {
+    if (!slot?.enabled || !String(slot?.pool_id ?? "").trim()) continue;
+    videoIndex += 1;
+    if (!slot.include_audio) continue;
+    videoCandidates.push({
+      kind: "video",
+      index: videoIndex,
+      slot,
+      entry: poolEntryById(state, slot.pool_id),
+    });
+  }
+  const soundtrackCount = videoCandidates.length;
+  videoCandidates.forEach((item, position) => {
+    item.position = position;
+    item.token = `<Audio ${position + 1}>`;
+  });
+  const audioCandidates = [];
+  let audioIndex = 0;
+  for (const slot of audios) {
+    if (!slot?.enabled || !String(slot?.pool_id ?? "").trim()) continue;
+    audioIndex += 1;
+    audioCandidates.push({
+      kind: "audio",
+      index: audioIndex,
+      slot,
+      entry: poolEntryById(state, slot.pool_id),
+    });
+  }
+  audioCandidates.forEach((item, position) => {
+    item.position = position;
+    item.token = `<Audio ${soundtrackCount + position + 1}>`;
+  });
+  return { videos: videoCandidates, audios: audioCandidates, soundtrackCount };
+}
+
+/**
+ * 「使用原声」实际会用哪一路 —— 与后端 ``select_source_audio`` 同规则。
+ *
+ * 显式指定且存在就用它；否则回退「第一个视频原声 → 第一路独立声音」。
+ *
+ * @returns {{requested: string, kind: string, index: number, token: string,
+ *            candidate: object|null, fallback: boolean, problem: string}}
+ */
+export function sourceAudioTarget(state, shot) {
+  const candidates = sourceAudioCandidates(state, shot);
+  const requested = normaliseSourceAudio(shot?.sound?.source_audio);
+  let candidate = null;
+  if (requested) {
+    const [kind, index] = requested.split(":");
+    candidate =
+      candidates[kind === "video" ? "videos" : "audios"].find(
+        (item) => item.index === Number(index),
+      ) ?? null;
+  }
+  const fallback = Boolean(requested) && !candidate;
+  if (!candidate) {
+    candidate = candidates.videos[0] ?? candidates.audios[0] ?? null;
+  }
+  return {
+    requested,
+    kind: candidate?.kind ?? "",
+    index: candidate?.index ?? 0,
+    token: candidate?.token ?? "",
+    candidate,
+    fallback,
+    problem: candidate ? (fallback ? "selected_missing" : "") : "none",
+  };
+}
+
+/**
+ * 用户**显式指定**的那一路（**不回退**）—— 生成声音模式的「本镜主参考」用它。
+ *
+ * 与 {@link sourceAudioTarget} 的区别：那个函数带「视频原声优先」的自动回退
+ * （使用原声模式要的就是这个回退）；这个函数**不回退**：没指定、或那一路已经
+ * 不在候选里，就当作「没有主参考」，并把 selected_missing 记进 problem 供告警。
+ *
+ * @param {object} state
+ * @param {object} shot
+ * @returns {{requested: string, kind: string, index: number, token: string,
+ *            candidate: object|null, available: boolean, problem: string}}
+ */
+export function sourceAudioSelection(state, shot) {
+  const candidates = sourceAudioCandidates(state, shot);
+  const requested = normaliseSourceAudio(shot?.sound?.source_audio);
+  if (!requested) {
+    return {
+      requested: "",
+      kind: "",
+      index: 0,
+      token: "",
+      candidate: null,
+      available: false,
+      problem: "",
+    };
+  }
+  const [kind, index] = requested.split(":");
+  const list = kind === "video" ? candidates.videos : candidates.audios;
+  const candidate = list.find((item) => item.index === Number(index)) ?? null;
+  return {
+    requested,
+    kind: candidate ? kind : "",
+    index: candidate ? candidate.index : 0,
+    token: candidate ? candidate.token : "",
+    candidate,
+    available: Boolean(candidate),
+    problem: candidate ? "" : "selected_missing",
+  };
+}
+
+/**
+ * 「原声选择没生效」的镜头清单（不拦生成，只在界面上提示）。
+ *
+ * 三种原因分开说：基础模式没参考素材 / 完全没有可用原声 / 指定那一路不存在已回退。
+ *
+ * @returns {Array<{index: number, title: string, reason: string}>}
+ */
+export function audioSourceConflicts(state) {
+  const shots = state?.shots ?? [];
+  const conflicts = [];
+  shots.forEach((shot, offset) => {
+    const mode = effectiveAudioMode(state, shot);
+    if (mode === "generate") {
+      // 生成声音：选中的那一路是「本镜主参考」。没有主参考不是错误；
+      // 指定的那一路已经不在候选里才要告警 —— 生成模式没有原声轨可回退，只能忽略。
+      const selection = sourceAudioSelection(state, shot);
+      if (selection.requested && !selection.available) {
+        conflicts.push({
+          index: offset + 1,
+          title: String(shot?.title ?? `镜头${offset + 1}`),
+          reason:
+            `指定的主参考「${selection.requested}」不可用（对应素材未启用或不存在），已忽略；`
+            + "本镜不锁定主参考，各路参考声音按素材角色参与。",
+        });
+      }
+      return;
+    }
+    if (mode !== "source") return;
+    const target = sourceAudioTarget(state, shot);
+    if (shot?.mode !== "Ref2VA") {
+      conflicts.push({
+        index: offset + 1,
+        title: String(shot?.title ?? `镜头${offset + 1}`),
+        reason:
+          "「使用原声」只在多参模式有效：基础模式没有参考素材，运行期会回退成「生成声音」。",
+      });
+      return;
+    }
+    if (target.problem === "none") {
+      conflicts.push({
+        index: offset + 1,
+        title: String(shot?.title ?? `镜头${offset + 1}`),
+        reason:
+          "选了「使用原声」，但本镜没有可用参考音频（参考视频未勾原声、也没有启用的参考声音）；生成时会回退成「生成声音」。",
+      });
+      return;
+    }
+    if (target.problem === "selected_missing") {
+      conflicts.push({
+        index: offset + 1,
+        title: String(shot?.title ?? `镜头${offset + 1}`),
+        reason: `指定的原声轨「${target.requested}」不可用（对应素材未启用或不存在），运行期会改用 ${target.token}；提示词已按 ${target.token} 书写。`,
+      });
+    }
+  });
+  return conflicts;
+}
+
 export function continuityConflicts(state) {
   const shots = state?.shots ?? [];
   const conflicts = [];
@@ -1495,6 +1915,45 @@ function mergeSlot(raw = {}) {
  * 旧状态没有 usage 字段时，按「图位 0/1＝人物、图位 2..8＝背景、音频位＝声音」
  * 迁移一次，让旧项目打开后仍然可用；新状态只有用户显式标注的桶才算数。
  */
+/**
+ * 主体清单的归一化。
+ *
+ * 名称保留原文（它就是提示词里的身份短语），同名自动加 `_2` 后缀；
+ * 绑定的素材 id 原样留着，由后端按本镜素材池剔除失效的那些。
+ *
+ * @param {any} raw 状态里的 subjects
+ * @returns {Array<object>} 主体条目
+ */
+export function mergeSubjects(raw) {
+  const subjects = [];
+  const used = new Set();
+  const source = Array.isArray(raw) ? raw : [];
+  source.forEach((item, index) => {
+    if (!item || typeof item !== "object") return;
+    const name = String(item.name ?? "").trim();
+    const key = aliasKey(name);
+    let finalName = name;
+    if (key) {
+      let candidate = key;
+      let suffix = 2;
+      while (used.has(candidate)) {
+        candidate = `${key}_${suffix}`;
+        suffix += 1;
+      }
+      used.add(candidate);
+      if (candidate !== key) finalName = `${name}_${suffix - 1}`;
+    }
+    subjects.push({
+      id: String(item.id ?? `s${index + 1}`),
+      name: finalName,
+      category: String(item.category ?? "people_animals_objects"),
+      description: String(item.description ?? ""),
+      pool_ids: Array.isArray(item.pool_ids) ? item.pool_ids.map((value) => String(value)) : [],
+    });
+  });
+  return subjects;
+}
+
 export function mergeUsage(raw, assets = {}) {
   const usage = { character: [], background: [] };
   if (raw && typeof raw === "object") {
@@ -1627,12 +2086,11 @@ export function mergeShot(raw, index) {
     input_style: raw?.input_style ?? base.input_style,
     camera: mergeCamera(raw?.camera),
     continuity: mergeContinuity(raw?.continuity),
-    sound: { ...base.sound, ...(raw?.sound ?? {}) },
-    negative: String(raw?.negative ?? base.negative),
+    sound: mergeSound(raw?.sound),
+    negative: normaliseNegative(raw?.negative ?? base.negative),
     advanced_supplement: String(raw?.advanced_supplement ?? ""),
     production: { ...base.production, ...(production ?? {}) },
-    usage: mergeUsage(raw?.usage, mergedAssets),
-    usage_tweaks: mergeUsageTweaks(raw?.usage_tweaks),
+    subjects: mergeSubjects(raw?.subjects),
     director_draft: String(raw?.director_draft ?? ""),
     assets: mergedAssets,
     status: raw?.status ?? base.status,
@@ -1676,8 +2134,8 @@ function migrateLegacyState(raw) {
   shot.mode = director?.mode ?? shot.mode;
   shot.prompt_text = String(director?.prompt_text ?? "");
   shot.camera = mergeCamera(camera);
-  shot.sound = { ...shot.sound, ...(sound ?? {}) };
-  shot.negative = String(director?.negative ?? shot.negative);
+  shot.sound = mergeSound(sound);
+  shot.negative = normaliseNegative(director?.negative ?? shot.negative);
   shot.advanced_supplement = String(director?.advanced_supplement ?? "");
   shot.assets.images = (assets.images ?? []).map((slot) => importSlot(slot, "image"));
   shot.assets.videos = (assets.videos ?? []).map((slot) => importSlot(slot, "video"));
@@ -1778,11 +2236,14 @@ export function mergeState(value) {
     const duration = shotDurationSeconds(item, base.globals);
     item.prompt_rows = normalizePromptRows(item.prompt_rows, duration);
     item.prompt_text = syncPromptText(item.prompt_rows);
-    // 逐镜声音模式：null＝跟随全局。
+    // 逐镜声音模式：null＝跟随全局。与全局同值也归一成 null——
+    // 抽屉里没有「跟随全局」这一项，「值等于全局」就是跟随（全局改了本镜跟着变）。
     const audio = item.production?.audio_mode;
-    item.production.audio_mode = audio === null || audio === undefined || audio === ""
+    const own = audio === null || audio === undefined || audio === ""
       ? null
       : (AUDIO_MODES.includes(String(audio)) ? String(audio) : null);
+    item.production.audio_mode =
+      own && own === base.globals.audio_mode ? null : own;
     item.production.mute = item.production.audio_mode === null
       ? null
       : item.production.audio_mode === AUDIO_MODE_MUTE;
@@ -2008,7 +2469,18 @@ export function applyMentionActivation(state, shot) {
   const touched = [];
   for (const token of tokens) {
     const entry = poolEntryByAlias(state, token);
-    if (!entry) continue;
+    if (!entry) {
+      for (const subject of subjectMentions(state, shot)) {
+        if (subject.alias.slice(1) !== token) continue;
+        for (const poolId of subject.poolIds) {
+          const bound = poolEntryById(state, poolId);
+          if (!bound) continue;
+          const opened = enableMaterialSlot(shot, bound);
+          if (opened.ok) touched.push(bound.id);
+        }
+      }
+      continue;
+    }
     // 走统一的开启入口：开启顺序＝槽位顺序＝运行期的 <Picture N> 编号顺序。
     const result = enableMaterialSlot(shot, entry);
     if (!result.ok) continue;
@@ -2017,8 +2489,44 @@ export function applyMentionActivation(state, shot) {
   return touched;
 }
 
-export function shotMentions(state, shot) {
+/**
+ * 本镜的主体清单（@ 候选里的「主体」部分）。
+ *
+ * 主体名就是提示词里的身份短语，@ 键用**规范化名**（aliasKey）——
+ * 与运行期 `h3_reference_pack.alias_key` 同一套规则，两边必须一致，
+ * 否则 @引用会静默失效。
+ *
+ * @param {object} state 总控台状态
+ * @param {object} shot 当前分镜
+ * @returns {Array<object>} 主体候选
+ */
+export function subjectMentions(state, shot) {
   const result = [];
+  for (const subject of shot?.subjects ?? []) {
+    const name = String(subject?.name ?? "").trim();
+    if (!name) continue;
+    const poolIds = Array.isArray(subject?.pool_ids) ? subject.pool_ids : [];
+    /* 主体在 @ 菜单里也要有缩略图：用它绑定的**第一张参考图**。
+     *
+     * 只写了描述、没绑图的主体没有图可显示，菜单里退回占位「主」。
+     */
+    const bound = poolIds.map((id) => poolEntryById(state, id)).filter(Boolean);
+    result.push({
+      id: String(subject?.id ?? ""),
+      alias: `@${aliasKey(name)}`,
+      name,
+      kind: "subject",
+      category: String(subject?.category ?? ""),
+      filename: bound[0]?.filename ?? "",
+      poolIds,
+    });
+  }
+  return result;
+}
+
+export function shotMentions(state, shot) {
+  // 主体在前、素材在后（用户已定：主体排前，素材照旧可用）。
+  const result = [...subjectMentions(state, shot)];
   for (const kind of ["images", "videos", "audios"]) {
     for (const slot of shot?.assets?.[kind] ?? []) {
       const entry = poolEntryById(state, slot.pool_id);
@@ -2036,12 +2544,65 @@ export function shotMentions(state, shot) {
   return result;
 }
 
+/** @ 引用块的切词规则：与运行期 Python `mention_core._MENTION_CHARACTER` 一致。 */
+const MENTION_CHARACTER = /[\w\u3400-\u9fff.\-]/;
+
+/**
+ * 扫描文本里的 @ 引用块区间 ``[start, end)``。
+ *
+ * 规则与运行期（Python ``mention_core.scan_mention_blocks``）**完全一致**：
+ *   · 每个 ``@`` 处取**最长**匹配的已知别名；
+ *   · 匹配不上就整段跳过（那是无效引用，界面上会高亮成红波浪线）。
+ *
+ * 高亮、整块删除、内核编译三处必须用同一套边界——否则会出现
+ * 「界面上是一整块、内核按另一个边界切」的静默不一致。
+ *
+ * @param {string} text 文本
+ * @param {Array} mentions 已知别名（对象带 ``alias`` 字段）
+ * @returns {Array<{start:number,end:number,alias:string}>} 区间列表
+ */
+export function mentionBlocks(text, mentions) {
+  const source = String(text ?? "");
+  const aliases = [...new Set(
+    (mentions ?? [])
+      .map((item) => String(item?.alias ?? ""))
+      .filter((alias) => alias.startsWith("@") && alias.length >= 2),
+  )].sort((a, b) => b.length - a.length);
+  const blocks = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    if (source[cursor] !== "@") {
+      cursor += 1;
+      continue;
+    }
+    const matched = aliases.find((alias) => source.startsWith(alias, cursor));
+    if (matched) {
+      blocks.push({ start: cursor, end: cursor + matched.length, alias: matched });
+      cursor += matched.length;
+      continue;
+    }
+    let end = cursor + 1;
+    while (end < source.length && MENTION_CHARACTER.test(source[end])) end += 1;
+    cursor = end;
+  }
+  return blocks;
+}
+
 export function mentionFragment(input) {
   const cursor = input.selectionStart ?? input.value.length;
   const left = input.value.slice(0, cursor);
   const match = left.match(/@[^\s，。；;：:！？!?,、\n]*$/);
   if (!match) return null;
-  return { start: cursor - match[0].length, end: cursor, query: match[0].slice(1) };
+  const whole = match[0];
+  /* 片段里可能**夹着上一个 @ 块**：选完一个主体/素材后光标紧贴别名末尾，
+   * 用户接着再敲一个 @，整段会一起匹配上（"@heroine@"），查询词就变成
+   * "heroine@"——匹配不到任何候选，菜单再也不弹。
+   * 所以这里只取**最后一个 @** 之后的部分当查询词。 */
+  const at = whole.lastIndexOf("@");
+  if (at > 0) {
+    return { start: cursor - whole.length + at, end: cursor, query: whole.slice(at + 1) };
+  }
+  return { start: cursor - whole.length, end: cursor, query: whole.slice(1) };
 }
 
 export function renderMentionHighlight(input, overlay, mentions) {
@@ -2210,7 +2771,12 @@ export function promptBox({
   input.placeholder = placeholder;
   /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
      一行起步＝34px，与下拉框、输入框等高。 */
-  input.rows = Math.max(1, Number(rows) || 1);
+  /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
+     一行起步＝34px，与下拉框、输入框等高。
+     内容里有换行时按行数给足：切换分镜会重建框（新框还没进 DOM，量不到内容
+     高度），不按行数给足就会退回一行高——多行内容看不见了。 */
+  const contentRows = String(value ?? "").split("\n").length;
+  input.rows = Math.max(1, Number(rows) || 1, contentRows);
   const menu = el("div", "h3sd-mentions");
   menu.hidden = true;
   /* 菜单提到 body 上画：留在 wrap 里会被后面的面板压住，也会被编辑区的 overflow 裁掉。 */
@@ -2291,6 +2857,45 @@ export function promptBox({
     input.focus({ preventScroll: true });
     input.setSelectionRange(caret, caret);
   };
+  /**
+   * @ 引用**整块**删除。
+   *
+   * 一个 @ 块是一块，不该被一个字一个字地删：光标贴着块尾按退格、
+   * 贴着块首按删除、或者光标落在块中间，整块一起没。
+   *
+   * @returns {boolean} 这次是否真的删掉了一整块
+   */
+  const deleteMentionBlock = (event) => {
+    const blocks = mentionBlocks(input.value, mentions());
+    if (!blocks.length) return false;
+    const caret = input.selectionStart ?? 0;
+    const anchor = input.selectionEnd ?? caret;
+    const low = Math.min(caret, anchor);
+    const high = Math.max(caret, anchor);
+    let target = null;
+    if (anchor !== caret) {
+      // 有选区：选区碰到哪块就删哪块。
+      target = blocks.find((block) => high > block.start && low < block.end) ?? null;
+    } else if (event.key === "Backspace") {
+      // 光标在块内或紧贴块尾 → 往前删就是删整块。
+      target = blocks.find((block) => caret > block.start && caret <= block.end) ?? null;
+    } else if (event.key === "Delete") {
+      // 光标在块内或紧贴块首 → 往后删就是删整块。
+      target = blocks.find((block) => caret >= block.start && caret < block.end) ?? null;
+    }
+    if (!target) return false;
+    event.preventDefault();
+    const before = input.value.slice(0, target.start);
+    const after = input.value.slice(target.end);
+    input.value = `${before}${after}`;
+    onChange?.(input.value);
+    refresh();
+    onCommit?.();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(target.start, target.start);
+    return true;
+  };
+
   const renderMenu = () => {
     const fragment = mentionFragment(input);
     if (!fragment) {
@@ -2302,7 +2907,11 @@ export function promptBox({
     const list = candidates();
     const matched = list.filter((entry) => {
       const alias = aliasKey(aliasWithoutAt(entry.alias)).toLowerCase();
-      return !query || alias.includes(query) || String(entry.filename).toLowerCase().includes(query);
+      const name = String(entry.name ?? "").toLowerCase();
+      return !query
+        || alias.includes(query)
+        || name.includes(query)
+        || String(entry.filename).toLowerCase().includes(query);
     });
     if (!matched.length) {
       popup.hide();
@@ -2324,7 +2933,18 @@ export function promptBox({
         commitMention(entry, fragment);
       });
       const media = el("span", "h3sd-mention-media");
-      if (entry.kind === "image") {
+      if (entry.kind === "subject") {
+        media.classList.add("h3sd-mention-subject");
+        if (entry.filename) {
+          /* 主体用它绑定的第一张参考图当缩略图（与素材同一套取图方式）。 */
+          const image = el("img");
+          image.src = viewUrl(entry.filename);
+          image.alt = entry.alias;
+          media.appendChild(image);
+        } else {
+          media.append(el("span", "", "主"));
+        }
+      } else if (entry.kind === "image") {
         const image = el("img");
         image.src = viewUrl(entry.filename);
         image.alt = entry.alias;
@@ -2339,9 +2959,13 @@ export function promptBox({
       }
       const copy = el("span");
       copy.append(el("strong", "", `@${aliasKey(aliasWithoutAt(entry.alias))}`));
-      copy.append(el("small", "", entry.filename));
+      if (entry.kind === "subject") {
+        copy.append(el("small", "", `${subjectCategoryLabel(entry.category)} · ${entry.poolIds?.length ?? 0} 张参考图`));
+      } else {
+        copy.append(el("small", "", entry.filename));
+      }
       const mark = bound.some((item2) => item2.id === entry.id) ? "已绑定" : "未绑定";
-      item.append(media, copy, el("small", "", mark));
+      item.append(media, copy, el("small", "", entry.kind === "subject" ? "主体" : mark));
       menu.appendChild(item);
     });
     popup.show();
@@ -2355,6 +2979,16 @@ export function promptBox({
   input.addEventListener("scroll", syncScroll);
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") popup.hide();
+    if (event.key === "Backspace" || event.key === "Delete") deleteMentionBlock(event);
+  });
+  /* 双击整块选中：先选中，再按一次退格就整块删掉。 */
+  input.addEventListener("dblclick", (event) => {
+    const blocks = mentionBlocks(input.value, mentions());
+    const caret = input.selectionStart ?? 0;
+    const target = blocks.find((block) => caret >= block.start && caret <= block.end);
+    if (!target) return;
+    event.preventDefault();
+    input.setSelectionRange(target.start, target.end);
   });
   /* 失焦就收菜单。
    *
@@ -2365,9 +2999,19 @@ export function promptBox({
   input.addEventListener("blur", () => { popup.hide(); });
   // 用户拖 textarea 下沿改高度、或滚动条出现导致可用宽度变化时，镜像层要重新对齐
   if (typeof ResizeObserver !== "undefined") {
+    /* 建框的时候它**还没进 DOM**，量不到 scrollHeight，高度会停在 1 行；
+     * 切换分镜会整块重渲染（重新建框），切回来又变回 1 行——多行内容看不到了。
+     * 这里第一次量到宽度就按内容重新撑开；宽度变了也要重算（换行点变了）。
+     * 只在宽度变化时重算，避免自己改高度又触发自己。 */
+    let lastWidth = 0;
     new ResizeObserver(() => {
       syncBox();
       syncScroll();
+      const width = input.clientWidth;
+      if (width && width !== lastWidth) {
+        lastWidth = width;
+        grow();
+      }
     }).observe(input);
   }
   refresh();
@@ -2636,16 +3280,72 @@ export function detectMediaKind(name, mime = "") {
 }
 
 /**
- * 上传一个素材到 ComfyUI 输入目录。
+ * 媒体扩展名清单（按素材类型分组）。
  *
- * @param {File} file
- * @param {string} kind 期望的类型；留空则按文件名/MIME 自动判断。
- * @param {string} subfolder 输入目录下的子目录；留空＝直接落在输入目录根。
- *   素材库上传会传 ``H3ShotDirector/<项目名>/``，让本项目造出来的文件集中在一起，
- *   面板上就能按路径区分「删除」（删盘）与「移出」（不动磁盘）。
- * @returns {Promise<{filename: string, kind: string, alias: string, type: string}>}
+ * 这份清单是「文件选择窗口」的唯一依据：accept 用**扩展名**而不是 MIME 通配，
+ * Chromium 才会把三类合成**一个**「自定义文件」筛选条目 ——
+ * 用 image/*,video/*,audio/* 会被拆成三个条目、默认只显示第一种，
+ * 于是「一次选不了图片、视频、声音」。
+ *
+ * 与后端 control_desk_materials.KIND_EXTENSIONS 一一对应（tests 会逐条比对）。
  */
-export async function uploadAsset(file, kind = "", subfolder = "") {
+export const MEDIA_EXTENSIONS_BY_KIND = {
+  image: [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif", ".svg"],
+  video: [".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".mpeg", ".mpg"],
+  audio: [".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".wma"],
+};
+
+/** 全部媒体扩展名拼成的 accept：图 + 视 + 声一次选。 */
+export const MEDIA_ACCEPT = Object.values(MEDIA_EXTENSIONS_BY_KIND).flat().join(",");
+
+/** 某一种素材的 accept（关键帧 / 替换槽位用；不认识就给全部）。 */
+export function acceptForKind(kind) {
+  const list = MEDIA_EXTENSIONS_BY_KIND[kind];
+  return list ? list.join(",") : MEDIA_ACCEPT;
+}
+
+/**
+ * 按文件名判断素材类型：image / video / audio / 空串。
+ *
+ * 空串＝**不支持的文件类型**（既不是图也不是视也不是声）：多选场景下要把它挑出来
+ * 报出文件名，而不是当图片塞进图位（detectMediaKind 对未知扩展名兜底是 image）。
+ *
+ * @param {File} file 用户选的文件
+ * @returns {string} image / video / audio / ""（不支持）
+ */
+export function mediaKindOfFile(file) {
+  const name = String(file?.name ?? "").toLowerCase();
+  for (const [kind, list] of Object.entries(MEDIA_EXTENSIONS_BY_KIND)) {
+    if (list.some((extension) => name.endsWith(extension))) return kind;
+  }
+  return "";
+}
+
+/** 直传阈值：超过这个大小就改走分片（服务端 --max-upload-size 默认 100MB）。 */
+export const DIRECT_POST_LIMIT = 8 * 1024 * 1024;
+
+/** 每一片多大：4MB，够小，任何合理的服务端上限都吃得下。 */
+export const CHUNK_SIZE = 4 * 1024 * 1024;
+
+/**
+ * 上传失败：带一个 HTTP 状态码，好让上层判断要不要改走分片。
+ *
+ * 文案里**不带**「上传失败：」前缀 —— 调用方会统一加一次，
+ * 否则弹窗里会出现「上传失败：上传失败：413」这种双份前缀。
+ */
+function uploadError(message, status = 0) {
+  const error = new Error(message);
+  error.status = status;
+  return error;
+}
+
+/**
+ * 一次 POST 把文件整个塞给 ComfyUI 的 /upload/image。
+ *
+ * 服务端的请求体上限是 --max-upload-size（默认 100MB），超过就在**进路由之前**
+ * 被掐掉 → 413。所以大文件不能走这条路。
+ */
+async function uploadAssetDirect(file, kind, subfolder) {
   const body = new FormData();
   body.append("image", file, file.name);
   body.append("type", "input");
@@ -2653,9 +3353,16 @@ export async function uploadAsset(file, kind = "", subfolder = "") {
   if (subfolder) body.append("subfolder", String(subfolder));
   const response = await api.fetchApi("/upload/image", { method: "POST", body });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`上传失败：${response.status}`);
+  if (!response.ok) {
+    throw uploadError(
+      response.status === 413
+        ? "413：文件超过服务端单次上传上限"
+        : `服务端拒绝了这次上传（${response.status}）`,
+      response.status,
+    );
+  }
   const name = payload?.name ? `${payload.subfolder ? `${payload.subfolder}/` : ""}${payload.name}` : "";
-  if (!name) throw new Error("上传接口没有返回文件名");
+  if (!name) throw uploadError("上传接口没有返回文件名");
   const resolved = kind || detectMediaKind(name, file.type);
   return {
     filename: name,
@@ -2663,6 +3370,103 @@ export async function uploadAsset(file, kind = "", subfolder = "") {
     alias: filenameAlias(name, "素材"),
     type: payload?.type ?? resolved,
   };
+}
+
+/**
+ * 分片上传一个素材：一片一片传到服务端临时目录，全部到齐后再提交落盘。
+ *
+ * 与导演包的导入是同一套机制（control_desk_upload.append_chunk）：
+ *   ① 每片 4MB 单独 POST —— 单次请求体永远低于服务端上限，不会再 413；
+ *   ② 服务端把每片**追加**到暂存文件，浏览器内存里始终只有一片；
+ *   ③ 最后一次 commit 由服务端核对「已收字节 == 总长度」，齐了才把文件搬进输入目录，
+ *      没齐就拒绝 —— 输入目录里不会留下半截视频。
+ *
+ * @param {File} file 用户选的文件
+ * @param {object} options
+ * @param {string} [options.kind] 期望的类型；留空按文件名判断
+ * @param {string} [options.project] 项目名（服务端据此算落盘目录）
+ * @param {function} [options.onProgress] 进度回调 (已传字节, 总字节)
+ * @param {function} [options.onChunked] 触发分片时的回调（用来弹进度窗）
+ * @returns {Promise<{filename: string, kind: string, alias: string, type: string}>}
+ */
+export async function uploadAssetInChunks(file, options = {}) {
+  const { kind = "", project = "", onProgress, onChunked } = options;
+  const total = Number(file?.size ?? 0);
+  // token 加 m- 前缀：与导演包的暂存 token 隔开，两边不会撞。
+  const token = `m-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  onChunked?.({ file, total, chunkSize: CHUNK_SIZE });
+  let offset = 0;
+  while (offset < total) {
+    const end = Math.min(offset + CHUNK_SIZE, total);
+    const chunk = await file.slice(offset, end).arrayBuffer();
+    const query = new URLSearchParams({
+      token,
+      offset: String(offset),
+      total: String(total),
+      name: file?.name ?? "",
+    });
+    const response = await api.fetchApi(`/h3sd/materials/upload-chunk?${query.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: chunk,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || payload?.ok === false) {
+      throw uploadError(payload?.error || `分片上传失败：${response.status}`, response.status);
+    }
+    offset = end;
+    onProgress?.(offset, total);
+  }
+  const response = await api.fetchApi("/h3sd/materials/upload-commit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token, name: file?.name ?? "", project: String(project ?? "") }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload?.ok === false) {
+    throw uploadError(payload?.error || `分片上传没有完成：${response.status}`, response.status);
+  }
+  const name = String(payload?.filename ?? "");
+  if (!name) throw uploadError("上传接口没有返回文件名");
+  const resolved = kind || payload?.kind || detectMediaKind(name, file.type);
+  return {
+    filename: name,
+    kind: resolved,
+    alias: filenameAlias(name, "素材"),
+    type: payload?.type ?? resolved,
+  };
+}
+
+/**
+ * 上传一个素材到 ComfyUI 输入目录。
+ *
+ * 小文件照旧一次 POST；大文件（> 8MB）直接分片；
+ * 直传真的撞上 413（服务端上限比 8MB 还小）也自动改走分片 —— 用户不用知道。
+ *
+ * @param {File} file
+ * @param {object} options
+ * @param {string} [options.kind] 期望的类型；留空则按文件名/MIME 自动判断。
+ * @param {string} [options.subfolder] 输入目录下的子目录；留空＝直接落在输入目录根。
+ *   素材库上传会传 ``H3ShotDirector/<项目名>/``，让本项目造出来的文件集中在一起，
+ *   面板上就能按路径区分「删除」（删盘）与「移出」（不动磁盘）。
+ * @param {string} [options.project] 项目名（分片提交时服务端据此算落盘目录）
+ * @param {function} [options.onProgress] 分片进度回调 (已传字节, 总字节)
+ * @param {function} [options.onChunked] 触发分片时的回调（用来弹进度窗）
+ * @returns {Promise<{filename: string, kind: string, alias: string, type: string}>}
+ */
+export async function uploadAsset(file, options = {}) {
+  const { kind = "", subfolder = "", project = "", onProgress, onChunked } = options;
+  if (Number(file?.size ?? 0) > DIRECT_POST_LIMIT) {
+    return uploadAssetInChunks(file, { kind, project, onProgress, onChunked });
+  }
+  try {
+    return await uploadAssetDirect(file, kind, subfolder);
+  } catch (error) {
+    if (error?.status === 413) {
+      return uploadAssetInChunks(file, { kind, project, onProgress, onChunked });
+    }
+    throw error;
+  }
 }
 /**
  * 把文件名改成不重名的：重名就加 _1 / _2。
@@ -2697,10 +3501,13 @@ export function uniqueFileName(name, used) {
  * @param {string} options.kind 期望类型（image / video / audio）；留空＝自动判断
  * @param {string} options.subfolder 输入目录下的子目录（项目目录）
  * @param {Array} options.pool 现有素材池条目
+ * @param {string} [options.project] 项目名（分片上传时服务端据此算落盘目录）
+ * @param {function} [options.onProgress] 分片进度回调 (已传字节, 总字节)
+ * @param {function} [options.onChunked] 触发分片时的回调（用来弹进度窗）
  * @returns {Promise<{entry: object, pool: Array}>} 新增（或复用）的条目与新的素材池
  */
 export async function uploadIntoPool(file, options = {}) {
-  const { kind = "", subfolder = "", pool = [] } = options;
+  const { kind = "", subfolder = "", pool = [], project = "", onProgress, onChunked } = options;
   const used = new Set(
     pool.map((entry) => String(entry?.filename ?? "").split("/").pop()),
   );
@@ -2712,7 +3519,7 @@ export async function uploadIntoPool(file, options = {}) {
           type: file.type,
           lastModified: file.lastModified || Date.now(),
         });
-  const uploaded = await uploadAsset(renamed, kind, subfolder);
+  const uploaded = await uploadAsset(renamed, { kind, subfolder, project, onProgress, onChunked });
   const existing = pool.find((entry) => entry.filename === uploaded.filename);
   if (existing) return { entry: existing, pool: [...pool] };
   const entry = {
@@ -2872,6 +3679,113 @@ export function confirmDialog({
  */
 export function alertDialog({ title = "提示", message = "", confirmText = "知道了" } = {}) {
   return confirmDialog({ title, message, confirmText, cancelText: null });
+}
+
+/**
+ * 带进度条的模态弹窗：上传这类要传一阵子的事，得让用户看见进度。
+ *
+ * 导演包导入与素材分片上传共用这一件（同类控件不许各写一份）。
+ *
+ * @param {object} options
+ * @param {string} [options.title] 标题
+ * @param {string} [options.note] 初始正文（进度文字会覆盖它）
+ * @returns {{update: function(string, number): void, close: function(): void}}
+ */
+export function openProgressDialog({ title = "处理中…", note = "" } = {}) {
+  ensureModalStyles();
+  const style = el("style");
+  style.textContent = `
+    .h3sd-progress-card{width:min(420px,calc(100vw - 48px));border:1px solid #354e5d;border-radius:14px;overflow:hidden;background:#111a22;color:#edf2f4;box-shadow:0 24px 70px #000c}
+    .h3sd-progress-body{padding:18px}
+    .h3sd-progress-body p{margin:0 0 12px;font-size:13px;color:#c6d4db;white-space:pre-line}
+    .h3sd-progress-bar{height:8px;border-radius:999px;background:#1d2c36;overflow:hidden}
+    .h3sd-progress-fill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#65c8d8,#7ce9f8);transition:width .2s ease}
+  `;
+  document.head.appendChild(style);
+  const overlay = el("div", "h3sd-modal");
+  const card = el("section", "h3sd-progress-card");
+  const head = el("header", "h3sd-modal-head");
+  head.append(el("h2", "", title));
+  const body = el("div", "h3sd-progress-body");
+  const label = el("p", "", note || "准备中…");
+  const bar = el("div", "h3sd-progress-bar");
+  const fill = el("div", "h3sd-progress-fill");
+  bar.append(fill);
+  body.append(label, bar);
+  card.append(head, body);
+  overlay.append(card);
+  document.body.appendChild(overlay);
+  return {
+    update(text, ratio) {
+      label.textContent = text;
+      fill.style.width = `${Math.max(0, Math.min(1, Number(ratio) || 0)) * 100}%`;
+    },
+    close() {
+      overlay.remove();
+      style.remove();
+    },
+  };
+}
+
+/* ------------------------------------------------------------------------ */
+/* 抽屉的展开状态                                                            */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * 抽屉开合状态：**按分镜分组**记。
+ *
+ * 抽屉每次重绘都会被重建（renderEditor 走 replaceChildren），open 属性回到代码里
+ * 写死的默认值 —— 于是「声音与配乐」改个参数就自己关上了。这里把用户的开合记下来，
+ * 重建时还原；每个分镜各记一份，互不影响。
+ */
+const drawerOpenByShot = new Map();
+
+/** 全局抽屉（所有镜头共用）的开合状态。 */
+const drawerOpenGlobal = new Map();
+
+/** 某个分镜的抽屉状态表（没有就建一张空的）。 */
+function drawerTable(shotId) {
+  const key = String(shotId ?? "");
+  if (!drawerOpenByShot.has(key)) drawerOpenByShot.set(key, new Map());
+  return drawerOpenByShot.get(key);
+}
+
+/**
+ * 记住抽屉的展开状态：建抽屉时按记住的值还原，用户手动开合时再记回去。
+ *
+ * @param {HTMLDetailsElement} node 抽屉节点
+ * @param {object} options
+ * @param {string} options.key 抽屉的稳定键（preview / lens / sound / negative / style / shot / global）
+ * @param {boolean} [options.defaultOpen] 没有记录时的默认值
+ * @param {string|null} [options.shotId] 所属分镜 id；null＝全局抽屉（所有镜头共用一份状态）
+ * @returns {HTMLDetailsElement} 同一个节点，方便链式写
+ */
+export function bindDrawer(node, { key, defaultOpen = false, shotId = null } = {}) {
+  const table = shotId ? drawerTable(shotId) : drawerOpenGlobal;
+  const saved = table.get(key);
+  node.open = typeof saved === "boolean" ? saved : defaultOpen;
+  node.dataset.drawer = key;
+  // 点 summary 的那一瞬间，浏览器**还没**切换 open（切换发生在事件派发之后）。
+  // 这里同步把「用户想要的状态」记下来，不等 toggle 事件。
+  //
+  // 为什么必须同步：toggle 是异步任务。用户「刚点开抽屉就改下拉」时，重建会发生在
+  // toggle 派发**之前**，那时候状态还没记住 → 抽屉又关上了（真浏览器里验过）。
+  node.addEventListener("click", (event) => {
+    const summary = node.querySelector("summary");
+    if (!summary || !summary.contains(event.target)) return;
+    table.set(key, !node.open);
+  });
+  // toggle 是异步事件：程序化还原也会触发它，写回的是同一个值，幂等不震荡。
+  node.addEventListener("toggle", () => {
+    table.set(key, node.open);
+  });
+  return node;
+}
+
+/** 清空记住的抽屉状态（换项目时用）。 */
+export function resetDrawerStates() {
+  drawerOpenByShot.clear();
+  drawerOpenGlobal.clear();
 }
 
 /**

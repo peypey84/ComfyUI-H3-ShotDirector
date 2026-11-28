@@ -472,7 +472,8 @@ def build_mode_workflow(mode: str) -> dict[str, Any]:
         "content": "在这里用中文描述这个镜头的画面、动作、运镜、声音和结尾画面。",
         "overall_soundscape": "",
         "non_diegetic_music": "",
-        "constraints": "人物复制、脸部漂移、肢体变形、道具重复、画面闪烁、字幕和水印",
+        # 禁止项：留空。工作台不再预填，导出的模板也不该替用户写约束。
+        "constraints": "",
         "advanced_supplement": "",
         "shot_size": "自动/未指定",
         "camera_movement": "自动/未指定",

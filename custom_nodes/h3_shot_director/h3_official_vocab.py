@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Sequence
 
 #: 词表来源 URL（写进文档与验收记录，便于日后核对官方是否更新）。
 SOURCE_URLS = (
@@ -136,14 +136,6 @@ SHOT_SIZE_PHRASES: dict[str, str] = {
     "由近到远": "a close-up that opens to a wide shot",
 }
 
-#: 人物动作幅度是**项目自创维度**（官方没有这个维度），保留但改写成自然句。
-MOTION_STRENGTH_PHRASES: dict[str, str] = {
-    "轻微": "The subject's movement stays subtle.",
-    "自然": "The subject's movement stays natural.",
-    "明显": "The subject's movement stays prominent.",
-    "强烈": "The subject's movement stays extreme.",
-}
-
 #: 跨切镜的音频连续性短语（官方四个）。
 CONTINUITY_PHRASES: tuple[str, ...] = (
     "continues seamlessly across the cut",
@@ -178,6 +170,58 @@ SUBJECT_CATEGORY_CONNECTORS: dict[str, str] = {
 }
 #: 默认类别。
 DEFAULT_SUBJECT_CATEGORY = "people_animals_objects"
+
+#: 类目 → (身份短语回退值, 摘要角色短语)。
+#:
+#: **身份短语**是官方定义句里 "is the …" 后面那截。官方示例写的是具体名词短语
+#: （the young blonde woman、the coffee-shop environment），但界面上主体名称
+#: 由用户命名（可能是中文），所以名称为空时回退到这里的类目短语。
+#:
+#: **角色短语**写进 summary 段：<Subject N> supplies <角色短语> for this shot.
+SUBJECT_CATEGORY_ENGLISH: dict[str, tuple[str, str]] = {
+    "people_animals_objects": (
+        "the character",
+        "the character's identity and appearance",
+    ),
+    "scenes_backgrounds_environments": (
+        "the environment",
+        "the environment, layout and atmosphere",
+    ),
+    "clothing_props_interfaces_effects": (
+        "the costume or prop",
+        "the costume, prop and effect details",
+    ),
+    "styles_actions_expressions_poses": (
+        "the style or pose",
+        "the style, action and pose traits",
+    ),
+}
+
+#: 类目 → (保留标记, 英文说明)。
+#:
+#: **这是项目口径，不是官方原文**：官方只要求「标记要与 subject_definitions 里
+#: 定义的角色一致」，并没有按类固定（官方完整示例里环境主体也用 fully_preserved，
+#: 因为它把砖墙、沙发、霓虹灯逐项列成了要保留的特征）。
+#:
+#: 这里按类固定，是为了让界面上「选一个类型」就能得到确定的保留关系。
+SUBJECT_CATEGORY_RETENTION: dict[str, tuple[str, str]] = {
+    "people_animals_objects": (
+        "fully_preserved",
+        "retain the identity, appearance and body proportions",
+    ),
+    "scenes_backgrounds_environments": (
+        "weak_reference",
+        "borrow the space, atmosphere and lighting only",
+    ),
+    "clothing_props_interfaces_effects": (
+        "partially_preserved",
+        "keep the shape, material and colour of the referenced items",
+    ),
+    "styles_actions_expressions_poses": (
+        "attribute_transfer",
+        "transfer style, action, expression or pose traits without copying identity",
+    ),
+}
 
 #: Picture N 可以单独成条的六种官方情形。
 FRAME_ANCHOR_ROLES: dict[str, str] = {
@@ -318,6 +362,23 @@ LEGACY_SHOT_SIZE_IR_MAP: dict[str, str] = {
 #: 旧速度里官方没有对应项的两种（先慢后快 / 先快后慢），
 #: 迁移后要提示用户「官方无对应速度，改手动调整」。
 LEGACY_SPEED_WARNINGS: tuple[str, ...] = ("先慢后快", "先快后慢")
+#: 旧「人物动作幅度」四档 → 官方运镜幅度。
+#:
+#: 「自然」官方口径是**省略不说**（normal 通常不写），所以映射成空串：
+#: 界面上就是「自动/未指定」。这是有意的信息丢失，不为它编一个官方没有的词。
+LEGACY_AMPLITUDE_MAP: dict[str, str] = {
+    "轻微": "with small amplitude",
+    "自然": "",
+    "明显": "with large amplitude",
+    "强烈": "with large amplitude",
+}
+#: 旧自创英文幅度 IR → 官方幅度短语（同上，natural 落空）。
+LEGACY_AMPLITUDE_IR_MAP: dict[str, str] = {
+    "subtle": "with small amplitude",
+    "natural": "",
+    "strong": "with large amplitude",
+    "extreme": "with large amplitude",
+}
 
 # --------------------------------------------------------------------------- #
 # 通用工具
@@ -557,15 +618,25 @@ def normalise_shot_size(value: Any) -> str:
 
 
 def normalise_amplitude(value: Any) -> str:
-    """幅度 → 官方短语（空值＝省略）。"""
+    """幅度 → 官方短语（空值＝省略）。
+
+    兼容三代老值：官方短语本身、中文「小幅度 / 大幅度」、
+    以及旧「人物动作幅度」四档（轻微 / 自然 / 明显 / 强烈）与旧英文 IR。
+    """
 
     text = str(value or "").strip()
+    if not text or text in {"自动/未指定", "自动（推荐）"}:
+        return ""
     if text in CAMERA_AMPLITUDES:
         return text
     if text in {"小幅度", "小幅"}:
         return "with small amplitude"
     if text in {"大幅度", "大幅"}:
         return "with large amplitude"
+    if text in LEGACY_AMPLITUDE_MAP:
+        return LEGACY_AMPLITUDE_MAP[text]
+    if text in LEGACY_AMPLITUDE_IR_MAP:
+        return LEGACY_AMPLITUDE_IR_MAP[text]
     return ""
 
 
@@ -606,6 +677,103 @@ def normalise_subject_category(value: Any) -> str:
     return DEFAULT_SUBJECT_CATEGORY
 
 
+def _join_picture_tokens(tokens: Sequence[str]) -> str:
+    """官方来源列表的写法：<Picture 2>, <Picture 3>, and <Picture 4>。
+
+    官方完整示例是三张图带 and 的写法；两张时用 A and B（英文习惯）。
+    """
+
+    items = [str(token).strip() for token in tokens if str(token).strip()]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return f"{items[0]} and {items[1]}"
+    return ", ".join(items[:-1]) + f", and {items[-1]}"
+
+
+def _with_article(identity: str) -> str:
+    """身份短语补冠词：官方句式是 is the <短语>。
+
+    回退短语自带 the（the character / the environment…）→ 不重复加；
+    用户写的英文短语若已带 a / an / the → 原样用；英文短语没有冠词 → 补 the；
+    中文名不加冠词（the 女主角 不通顺，且正文本来就不是全英文）。
+    """
+
+    text = str(identity or "").strip()
+    if not text:
+        return text
+    if text.lower().startswith(("the ", "a ", "an ")):
+        return text
+    if any(0x3400 <= ord(char) <= 0x9FFF for char in text):
+        return text
+    return f"the {text}"
+
+
+def subject_definition_sentence(
+    index: int,
+    category: Any = "",
+    name: Any = "",
+    description: Any = "",
+    picture_tokens: Sequence[str] = (),
+) -> str:
+    """官方主体定义句的**唯一**实现点。
+
+    官方句式（ref 指南 §2.1 与 §7 完整示例）::
+
+        <Subject 1> is the coffee-shop environment in <Picture 1>, featuring an
+        exposed brick wall, an orange tufted sofa with patterned pillows, a neon
+        sign, and a wooden coffee table.
+
+    三段成分与界面的三个字段一一对应：
+
+    * **身份短语**（is the …）＝ 主体名称原文；名称为空时回退类目短语；
+    * **来源**（in <Picture N>）＝ 绑定的参考图；官方要求只当来源的图
+      **不另起一行**，所以这里只写进主体定义；
+    * **特征**（, with/featuring …）＝ 主体描述，即官方说的
+      *the main features to follow*。
+
+    连接词由类目决定：场景/背景/环境类用 featuring，其余用 with
+    （官方示例逐条可证）。
+    """
+
+    key = normalise_subject_category(category)
+    identity = str(name or "").strip()
+    if not identity:
+        identity = SUBJECT_CATEGORY_ENGLISH[key][0]
+    sources = _join_picture_tokens(picture_tokens)
+    sentence = f"<Subject {int(index)}> is {_with_article(identity)}"
+    if sources:
+        sentence += f" in {sources}"
+    features = str(description or "").strip().rstrip(".")
+    if features:
+        connector = SUBJECT_CATEGORY_CONNECTORS.get(key, "with")
+        sentence += f", {connector} {features}"
+    return sentence.rstrip() + "."
+
+
+def subject_retention_for(category: Any) -> tuple[str, str]:
+    """类目 → (保留标记, 英文说明)。未知类目回落到默认类。"""
+
+    key = normalise_subject_category(category)
+    return SUBJECT_CATEGORY_RETENTION[key]
+
+
+def subject_role_phrase(category: Any) -> str:
+    """类目 → summary 段里的角色短语。"""
+
+    key = normalise_subject_category(category)
+    return SUBJECT_CATEGORY_ENGLISH[key][1]
+
+
+def subject_identity_phrase(category: Any) -> str:
+    """类目 → 身份短语的回退值（主体名称为空时用）。"""
+
+    key = normalise_subject_category(category)
+    return SUBJECT_CATEGORY_ENGLISH[key][0]
+
+
 def normalise_frame_anchor(value: Any) -> str:
     """帧锚点角色 → 官方六项之一；非法值回落空串。"""
 
@@ -642,6 +810,8 @@ __all__ = [
     "FRAME_ANCHOR_PHRASES",
     "FRAME_ANCHOR_RETENTION_NOTES",
     "FRAME_ANCHOR_ROLES",
+    "LEGACY_AMPLITUDE_IR_MAP",
+    "LEGACY_AMPLITUDE_MAP",
     "LEGACY_MOTION_IR_MAP",
     "LEGACY_MOVEMENT_MAP",
     "LEGACY_NEGATIVE_DEFAULTS",
@@ -649,7 +819,6 @@ __all__ = [
     "LEGACY_SPEED_IR_MAP",
     "LEGACY_SPEED_MAP",
     "LEGACY_SPEED_WARNINGS",
-    "MOTION_STRENGTH_PHRASES",
     "OFFICIAL_CUT_PHRASES",
     "RETENTION_LABELS",
     "SHOT_SIZE_PHRASES",
@@ -658,6 +827,8 @@ __all__ = [
     "STYLE_WORDS",
     "SUBJECT_CATEGORIES",
     "SUBJECT_CATEGORY_CONNECTORS",
+    "SUBJECT_CATEGORY_ENGLISH",
+    "SUBJECT_CATEGORY_RETENTION",
     "TASK_TYPES",
     "TRANSITION_TYPES",
     "VISUAL_RETENTION_MARKERS",
@@ -685,5 +856,9 @@ __all__ = [
     "speed_option_labels",
     "style_option_labels",
     "subject_category_option_labels",
+    "subject_definition_sentence",
+    "subject_identity_phrase",
+    "subject_retention_for",
+    "subject_role_phrase",
     "transition_option_labels",
 ]

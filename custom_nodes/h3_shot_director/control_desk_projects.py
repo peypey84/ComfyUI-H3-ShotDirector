@@ -427,6 +427,17 @@ def delete_project(name: str) -> dict[str, Any]:
                 if isinstance(tweaks, dict):
                     for pool_id in dropped_ids:
                         tweaks.pop(pool_id, None)
+                # 主体条目：绑定的素材没了，绑定关系也要摘掉（否则主体指向不存在的图）。
+                subjects = shot.get("subjects")
+                if isinstance(subjects, list):
+                    for subject in subjects:
+                        if not isinstance(subject, dict):
+                            continue
+                        subject["pool_ids"] = [
+                            item
+                            for item in (subject.get("pool_ids") or [])
+                            if str(item) not in dropped_ids
+                        ]
             removed["cleared_references"] += len(pool) - len(kept)
             changed = True
     if changed:

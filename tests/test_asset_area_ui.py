@@ -13,6 +13,10 @@
 2. 三个动作：两类槽位行都有，且都接到真正的槽位上；
 3. 排序：已占用的槽位在前；
 4. 上传：左栏与素材库共用一条流程。
+
+第 41 节把「上传素材」从「单类型 + 单文件」升级成「三类同批 + 多选」：
+accept 用扩展名清单（MEDIA_ACCEPT）而不是 MIME 通配 —— MIME 通配会被浏览器
+拆成三个筛选条目、默认只显示第一种，于是「一次选不了图片、视频、声音」。
 """
 
 from __future__ import annotations
@@ -47,14 +51,20 @@ def test_the_upload_button_sits_right_after_the_pool_button():
     assert ".h3sd-asset-toolbar" not in main, "旧工具条还在（上传按钮已经搬走了）"
 
 
-def test_the_upload_button_follows_the_current_tab():
-    """参考素材三个页签共用这一个按钮：上传哪种素材由当前页签决定。"""
+def test_the_upload_button_takes_any_media_kind():
+    """「上传素材」不再由页签限定类型：一次可选多个，图 / 视 / 声同批选。"""
 
     main = _read("h3_shot_director.js")
-    assert "uploadReferenceMaterial(mediaKindFor(assetTab))" in main, "上传按钮没有跟着页签走"
+    assert "uploadReferenceMaterials();" in main, "上传按钮没有走多文件批量入口"
+    assert (
+        "uploadReferenceMaterial(mediaKindFor(assetTab))" not in main
+    ), "上传按钮还在按页签限定类型（选不了三类）"
     assert 'assetTab === "keyframes"' in main, "关键帧页签没有单独处理"
     # 关键帧页签不挂这个按钮：那两行自己带「上传素材」，指哪一行更清楚。
     assert "assetUploadButton.remove()" in main, "关键帧页签没有把标题行的上传按钮摘掉"
+    # 一次能选多个；三类同批 → accept 必须是扩展名清单。
+    assert "input.multiple = true;" in main, "上传窗口不能多选"
+    assert "input.accept = MEDIA_ACCEPT;" in main, "上传窗口没有用共享的扩展名清单"
 
 
 def test_the_reference_rows_have_the_same_three_actions():
@@ -124,7 +134,9 @@ def test_both_rows_use_the_same_upload_flow():
     """左栏与素材库共用一条上传流程：重名去重 → 复制进项目文件夹 → 写素材池。"""
 
     main = _read("h3_shot_director.js")
-    assert "async function uploadFileToPool(file, kind)" in main, "没有共用的上传入口"
+    assert (
+        "async function uploadFileToPool(file, kind" in main
+    ), "没有共用的上传入口"
     assert "uploadIntoPool(file" in main, "共用上传入口没有走 uploadIntoPool"
-    assert "uploadFileToPool(file, kind)" in main, "参考素材上传没有走共用入口"
+    assert "uploadFileToPool(item.file, item.kind" in main, "参考素材上传没有走共用入口"
     assert 'uploadFileToPool(file, "image")' in main, "关键帧上传没有走共用入口"

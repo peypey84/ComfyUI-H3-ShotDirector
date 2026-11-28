@@ -13,25 +13,53 @@ import re
 from typing import Any, Mapping, Sequence
 
 try:
-    from .mention_core import compile_connected_mentions
+    from .mention_core import compile_connected_mentions, scan_raw_mentions
+    from .h3_official_vocab import (
+        CAMERA_MOTION_VERBS,
+        LEGACY_SPEED_WARNINGS,
+        SHOT_SIZE_PHRASES,
+        check_body_language,
+        normalise_amplitude,
+        normalise_motion_type,
+        normalise_shot_size,
+        normalise_speed,
+        subject_definition_sentence,
+        subject_role_phrase,
+    )
     from .h3_reference_pack import (
+        AUDIO_RETENTION_DETAILS,
         AUDIO_RETENTION_MARKERS,
         ROLE_AMBIENT,
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
         VISUAL_RETENTION_MARKERS,
+        attach_subjects,
         audio_retention_for,
         picture_retention_for,
         video_retention_for,
     )
 except ImportError:  # direct pure-module tests
-    from mention_core import compile_connected_mentions
+    from mention_core import compile_connected_mentions, scan_raw_mentions
+    from h3_official_vocab import (  # type: ignore[no-redef]
+        CAMERA_MOTION_VERBS,
+        LEGACY_SPEED_WARNINGS,
+        SHOT_SIZE_PHRASES,
+        check_body_language,
+        normalise_amplitude,
+        normalise_motion_type,
+        normalise_shot_size,
+        normalise_speed,
+        subject_definition_sentence,
+        subject_role_phrase,
+    )
     from h3_reference_pack import (  # type: ignore[no-redef]
+        AUDIO_RETENTION_DETAILS,
         AUDIO_RETENTION_MARKERS,
         ROLE_AMBIENT,
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
         VISUAL_RETENTION_MARKERS,
+        attach_subjects,
         audio_retention_for,
         picture_retention_for,
         video_retention_for,
@@ -62,6 +90,8 @@ _BALANCED_INPUT_MODE_ALIASES = {
 
 _AT_MENTION_PATTERN = re.compile(r"@[\w\u4e00-\u9fff.-]+")
 _REFERENCE_TOKEN_PATTERN = re.compile(r"<(?:Picture|Video|Audio)\s+\d+>")
+#: 主体标签也会出现在正文里（``@主体名`` → ``<Subject N>``），编译时要认。
+_SUBJECT_TOKEN_PATTERN = re.compile(r"<(?:Picture|Video|Audio|Subject)\s+\d+>")
 
 #: 官方规范里的六种任务类型（summary 段的前缀枚举）。
 #: 多个任务用 ``+`` 连接，同一类型不重复出现。
@@ -84,42 +114,92 @@ PROMPT_SECTIONS = (
     "non_diegetic_music",
 )
 
-_CAMERA_MOVEMENT_IR = {
-    "固定机位": "locked",
-    "缓慢推近": "slow_dolly_in",
-    "快速推近": "fast_dolly_in",
-    "缓慢拉远": "slow_dolly_out",
-    "横向跟拍": "lateral_tracking",
-    "环绕运镜": "orbit",
-    "摇镜": "pan",
-    "俯冲运镜": "dive",
-    "升降运镜": "crane",
-    "手持跟随": "handheld_follow",
-    "一镜到底": "continuous_take",
-}
-_CAMERA_SPEED_IR = {
-    "缓慢": "slow",
-    "正常": "normal",
-    "快速": "fast",
-    "先慢后快": "slow_to_fast",
-    "先快后慢": "fast_to_slow",
-}
-_MOTION_STRENGTH_IR = {
-    "轻微": "subtle",
-    "自然": "natural",
-    "明显": "strong",
-    "强烈": "extreme",
-}
-_SHOT_SIZE_IR = {
-    "远景": "extreme_wide",
-    "全景": "wide",
-    "中景": "medium",
-    "半身": "medium_close",
-    "近景": "close",
-    "特写": "close_up",
-    "由远到近": "wide_to_close",
-    "由近到远": "close_to_wide",
-}
+def _camera_control_text(
+    shot_size: Any,
+    camera_movement: Any,
+    camera_speed: Any,
+    motion_strength: Any,
+) -> tuple[str, tuple[str, ...]]:
+    """把镜头参数（景别/运镜/运镜幅度/镜头速度）拼成官方自然英文句。
+
+    官方句式：``The camera <motion verb> <amplitude> <speed>, framing <shot size>.``
+    例如 ``The camera pushes in with small amplitude at slow speed, framing a close-up.``
+    幅度与速度都缺省时，只写运镜；连运镜都没有时，退化成 ``The camera frames …``。
+
+    返回 ``(text, warnings)``：text 是写进正文的自然句（可为空串），warnings 是
+    「官方无对应档」之类的提示。官方速度只有 slow / fast 两档（normal 省略），
+    「先慢后快 / 先快后慢」没有对应档，按接近的速度写入并告警。
+    """
+
+    sentences: list[str] = []
+    warnings: list[str] = []
+
+    motion_word = normalise_motion_type(camera_movement)
+    motion_verb = CAMERA_MOTION_VERBS.get(motion_word, "") if motion_word else ""
+    # 幅度（官方 amplitude）：旧「人物动作幅度」的轻微/自然/明显/强烈由词表层迁移。
+    amplitude_phrase = normalise_amplitude(motion_strength)
+    speed_phrase = normalise_speed(camera_speed)
+    shot_key = normalise_shot_size(shot_size)
+    shot_phrase = SHOT_SIZE_PHRASES.get(shot_key, "") if shot_key else ""
+
+    # 官方顺序固定为 幅度 在前、速度 在后（与官方示例的 "with small amplitude at slow speed" 一致）。
+    modifiers = " ".join(part for part in (amplitude_phrase, speed_phrase) if part)
+
+    if motion_verb:
+        clause = f"The camera {motion_verb}"
+        if modifiers:
+            clause += f" {modifiers}"
+        if shot_phrase:
+            clause += f", framing {shot_phrase}"
+        sentences.append(clause + ".")
+    elif modifiers:
+        clause = f"The camera moves {modifiers}"
+        if shot_phrase:
+            clause += f", framing {shot_phrase}"
+        sentences.append(clause + ".")
+    elif shot_phrase:
+        sentences.append(f"The camera frames {shot_phrase}.")
+
+    speed_label = _clean(camera_speed)
+    if speed_label in LEGACY_SPEED_WARNINGS:
+        warnings.append(
+            f"镜头速度「{speed_label}」官方没有对应档，已按接近的速度写入，建议手动微调。"
+        )
+
+    return "\n".join(sentences), tuple(warnings)
+
+
+#: 句子切分：英文句末标点后跟空白、中文句末标点、换行都算断句。
+#: 用「点后面必须跟空白」来切，才不会把 ``00:04.500`` 这种时间戳切碎。
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?;])(?=\s)|[。！？；;]+|[\r\n]+")
+#: 表示「这段没有声音」的写法，不算句。
+_EMPTY_SOUND_VALUES = {"N/A", "NONE", "NA"}
+
+
+def count_sentences(value: Any) -> int:
+    """数句子数：中文/英文句末标点与换行都断句，``N/A`` / ``none`` 记 0 句。"""
+
+    text = _clean(value)
+    if not text or text.upper().strip(".") in _EMPTY_SOUND_VALUES:
+        return 0
+    parts = [part.strip(" \t.,，、；;。") for part in _SENTENCE_SPLIT.split(text)]
+    return len([part for part in parts if part])
+
+
+def _sound_length_warnings(overall_soundscape: Any, non_diegetic_music: Any) -> tuple[str, ...]:
+    """官方句数口径：声景 1–4 句、配乐 1–3 句。超了只提醒，不阻断生成。"""
+
+    warnings: list[str] = []
+    for label, limit, value in (
+        ("整体声景（overall_soundscape）", 4, overall_soundscape),
+        ("非叙事配乐（non_diegetic_music）", 3, non_diegetic_music),
+    ):
+        count = count_sentences(value)
+        if count > limit:
+            warnings.append(
+                f"{label}写了 {count} 句，官方建议 1–{limit} 句，建议压缩（不影响生成）。"
+            )
+    return tuple(warnings)
 
 
 @dataclass(frozen=True)
@@ -211,6 +291,59 @@ def _compile_aliases(text: str, alias_to_token: Mapping[str, str]) -> tuple[str,
     )
 
 
+def _compile_mentions(
+    text: str,
+    alias_to_token: Mapping[str, str],
+    *,
+    noun: str = "主体或素材",
+    unavailable_message: str = "以下@名称没有对应的主体或素材",
+) -> tuple[str, tuple[str, ...]]:
+    """逐镜作用域的 @ 编译：主体名与素材别名共用一张表，主体优先。
+
+    主体名解析成 <Subject N>，素材别名解析成 <Picture N> / <Audio N>；
+    两张表合并时主体覆盖同名素材（官方 §2：标签含义跨段一致，主体优先）。
+    """
+
+    return compile_connected_mentions(
+        text,
+        alias_to_token,
+        token_pattern=_SUBJECT_TOKEN_PATTERN,
+        noun=noun,
+        unavailable_message=unavailable_message,
+    )
+
+
+def _compile_global_prompt(
+    text: str,
+    material_aliases: Mapping[str, str],
+    subject_aliases: Mapping[str, str],
+) -> tuple[str, tuple[str, ...]]:
+    """全局提示词只能 @素材。
+
+    主体是逐镜的：各镜的 <Subject N> 编号不同，全局段没有统一编号可指。
+    所以主体名写进全局提示词要在生成前就说清楚，而不是等模型收到一个
+    指向别镜的编号。
+    """
+
+    source = str(text or "")
+    if not source.strip():
+        return "", ()
+    for alias in sorted(subject_aliases, key=len, reverse=True):
+        for _start, _end, raw in scan_raw_mentions(source):
+            if raw == alias or raw.startswith(alias):
+                raise ValueError(
+                    f"全局提示词只能 @素材；『{alias.lstrip('@')}』是主体名，"
+                    "请写进分镜提示词里用"
+                )
+    return compile_connected_mentions(
+        source,
+        material_aliases,
+        token_pattern=_REFERENCE_TOKEN_PATTERN,
+        noun="素材",
+        unavailable_message="以下@素材没有连接或已经被禁止，亦可能已改名",
+    )
+
+
 def _dialogue_text(value: str) -> str:
     """Normalise one user-authored line without translating or rewriting it."""
 
@@ -264,6 +397,7 @@ def _compile_ref_dialogue_shortcuts(
     text: str,
     *,
     alias_to_token: Mapping[str, str],
+    subject_alias_to_token: Mapping[str, str],
     picture_to_subject: Mapping[str, str],
 ) -> tuple[str, dict[str, str], dict[str, int], tuple[str, ...]]:
     """Compile ``@人物 @参考声音N 台词：...`` into H3 speaker syntax.
@@ -275,6 +409,11 @@ def _compile_ref_dialogue_shortcuts(
     """
 
     raw = str(text or "")
+    subject_aliases = sorted(
+        (alias for alias in subject_alias_to_token if str(alias).startswith("@")),
+        key=len,
+        reverse=True,
+    )
     picture_aliases = sorted(
         (
             alias
@@ -293,10 +432,17 @@ def _compile_ref_dialogue_shortcuts(
         key=len,
         reverse=True,
     )
-    if not picture_aliases:
+    # 人物位可以写主体名，也可以写绑定了主体的参考图别名：合并后按长度降序，
+    # 最长匹配优先（与 @ 编译同一套规则）。
+    person_aliases = sorted(
+        {alias for alias in (*subject_aliases, *picture_aliases)},
+        key=len,
+        reverse=True,
+    )
+    if not person_aliases:
         return raw, {}, {}, ()
 
-    person_part = "|".join(re.escape(alias) for alias in picture_aliases)
+    person_part = "|".join(re.escape(alias) for alias in person_aliases)
     audio_part = "|".join(re.escape(alias) for alias in audio_aliases)
     if audio_part:
         pattern = re.compile(
@@ -308,10 +454,21 @@ def _compile_ref_dialogue_shortcuts(
             rf"(?P<person>{person_part})\s*(?:台词|说)\s*[:：]\s*(?P<line>[^\r\n]+)"
         )
 
-    speaker_by_picture: dict[str, int] = {}
-    audio_to_picture: dict[str, str] = {}
-    picture_to_audio: dict[str, str] = {}
+    speaker_by_subject: dict[str, int] = {}
+    audio_to_subject: dict[str, str] = {}
+    subject_to_audio: dict[str, str] = {}
     used_aliases: list[str] = []
+
+    def resolve_speaker(alias: str) -> str:
+        """人物位 → <Subject N>：主体名优先，其次绑定了主体的参考图。"""
+
+        subject = str(subject_alias_to_token.get(alias) or "")
+        if subject:
+            return subject
+        picture_token = str(alias_to_token.get(alias) or "")
+        if picture_token.startswith("<Picture "):
+            return str(picture_to_subject.get(picture_token) or "")
+        return ""
 
     def replace(match: re.Match[str]) -> str:
         person_alias = match.group("person")
@@ -320,28 +477,27 @@ def _compile_ref_dialogue_shortcuts(
         if not line:
             raise ValueError(f"{person_alias}的台词不能为空")
 
-        picture_token = str(alias_to_token[person_alias])
-        subject = str(picture_to_subject.get(picture_token) or "")
+        subject = resolve_speaker(person_alias)
         if not subject:
             raise ValueError(
-                f"{person_alias}没有标为「参考人物」，不能作为说话人；"
-                f"请在分镜的「参考人物」里选中它"
+                f"{person_alias}不能作为说话人；"
+                "请在本镜的「主体」里命名并选中它"
             )
-        if picture_token not in speaker_by_picture:
-            speaker_by_picture[picture_token] = len(speaker_by_picture) + 1
-        speaker = speaker_by_picture[picture_token]
+        if subject not in speaker_by_subject:
+            speaker_by_subject[subject] = len(speaker_by_subject) + 1
+        speaker = speaker_by_subject[subject]
         used_aliases.append(person_alias)
 
         if audio_alias:
             audio_token = str(alias_to_token[audio_alias])
-            previous_picture = audio_to_picture.get(audio_token)
-            if previous_picture and previous_picture != picture_token:
+            previous = audio_to_subject.get(audio_token)
+            if previous and previous != subject:
                 raise ValueError(f"{audio_alias}不能同时绑定给两个不同人物")
-            previous_audio = picture_to_audio.get(picture_token)
+            previous_audio = subject_to_audio.get(subject)
             if previous_audio and previous_audio != audio_token:
                 raise ValueError(f"{person_alias}在同一段视频中只能使用一路参考声音")
-            audio_to_picture[audio_token] = picture_token
-            picture_to_audio[picture_token] = audio_token
+            audio_to_subject[audio_token] = subject
+            subject_to_audio[subject] = audio_token
             used_aliases.append(audio_alias)
             return (
                 f"{subject} (S{speaker}) says in the reference timbre of {audio_token}, "
@@ -353,7 +509,7 @@ def _compile_ref_dialogue_shortcuts(
         )
 
     compiled = pattern.sub(replace, raw)
-    return compiled, audio_to_picture, speaker_by_picture, tuple(dict.fromkeys(used_aliases))
+    return compiled, audio_to_subject, speaker_by_subject, tuple(dict.fromkeys(used_aliases))
 
 
 def _build_shot_body(
@@ -368,20 +524,28 @@ def _build_shot_body(
     shot_3: str,
     free_prompt: str,
     shots: Sequence[tuple[float, str]] | None = None,
+    global_text: str = "",
 ) -> tuple[str, int, tuple[str, ...]]:
     if input_mode not in CHINESE_PROMPT_MODES:
         raise ValueError(f"不支持的填写方式：{input_mode}")
+
+    # 全局提示词排在第一段之前（与既有拼接口径一致：全局 → 本镜）。
+    prefix = _clean(global_text)
 
     if input_mode == "自由提示词":
         raw = _clean(free_prompt)
         if not raw:
             raise ValueError("选择自由提示词时，请填写自由提示词")
+        if prefix:
+            raw = f"{prefix}\n{raw}"
         return raw, 0, ()
 
     if input_mode == "简单描述（推荐）":
         description = _clean(simple_description)
         if not description:
             raise ValueError("请填写视频内容")
+        if prefix:
+            description = f"{prefix}\n{description}"
         return f"[Shot 1] {description}", 1, ()
 
     duration = float(duration_seconds)
@@ -401,6 +565,9 @@ def _build_shot_body(
             entries.append((float(shot_2_start), second))
         if third:
             entries.append((float(shot_3_start), third))
+
+    if prefix and entries:
+        entries[0] = (entries[0][0], f"{prefix}\n{entries[0][1]}")
 
     if not entries or not entries[0][1]:
         raise ValueError("分镜编排至少需要填写镜头1")
@@ -489,6 +656,7 @@ def build_base_chinese_prompt(
     non_diegetic_music: str = "",
     free_prompt: str = "",
     shots: Sequence[tuple[float, str]] | None = None,
+    global_prompt_text: str = "",
 ) -> ChinesePromptResult:
     """Build the documented three-field structure for T/I/FL/L2VA.
 
@@ -512,17 +680,17 @@ def build_base_chinese_prompt(
         shot_3=shot_3,
         free_prompt=free_prompt,
         shots=shots,
+        global_text=global_prompt_text,
     )
     if input_mode == "自由提示词":
         return ChinesePromptResult(body, mode, input_mode, "原样放行", 0)
 
     body = _compile_narration_shortcuts(body)
     body = _append_constraints(body, constraints)
-    soundscape = (
-        _clean(overall_soundscape)
-        or "Generate natural and accurate ambient and action sounds that match the visuals; "
-        "do not add unspecified dialogue."
-    )
+    # 留空＝这一段输出 N/A：界面两个文本框口径统一，用户不写就不写。
+    # 官方原文是「只有用户明确要求全片完全静音时才写 N/A」；本项目改成
+    # 「用户不写＝这一段不描述」——段不留空，也不替用户猜「这一镜要有环境声」。
+    soundscape = _clean(overall_soundscape) or "N/A"
     music = _clean(non_diegetic_music) or "N/A"
     instruction = _alignment_instruction(mode, duration, shot_count)
     sections = []
@@ -593,6 +761,7 @@ def build_task_type_prefix(
     pack = references if isinstance(references, Mapping) else {}
     audio_roles = pack.get("audio_roles") or {}
     audio_sources = pack.get("audio_sources") or {}
+    audio_retentions = pack.get("audio_retentions") or {}
     video_roles = pack.get("video_roles") or {}
     tasks: list[str] = []
 
@@ -604,8 +773,13 @@ def build_task_type_prefix(
         add("keyframe completion")
     if str(mode) == "Ref2VA":
         add("reference generation")
-    for token, source in audio_sources.items():
-        if source == "video_soundtrack":
+    for token in audio_sources:
+        # 只有**真的会被整轨复用**的那一路才算 audio reuse。
+        # 判据是保留标记，不是素材来源：视频原声被降成 reference 时（选了别的路当音轨，
+        # 或生成声音模式下）它并不进成片，写「audio reuse」就是撒谎（第 40 节原则）。
+        # 生成声音模式下没有任何一路是 fully_copy（状态层已收敛成 reference），
+        # 这里自然不会出现「audio reuse」。
+        if audio_retentions.get(token) == "fully_copy":
             add("audio reuse")
         elif audio_roles.get(token):
             add("audio reference")
@@ -647,6 +821,86 @@ def _append_tweak(
     return f"{sentence} Refine: {compiled}."
 
 
+def build_subject_declarations(
+    subject_records: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """官方 §2.1 的主体定义句：每条有效主体一行。
+
+    句式（官方原文示例）：
+    ``<Subject 1> is the coffee-shop environment in <Picture 1>, featuring an
+    exposed brick wall, …``
+    """
+
+    lines: list[str] = []
+    for record in subject_records or ():
+        try:
+            index = int(record.get("index") or 0)
+        except (TypeError, ValueError):
+            index = 0
+        if index <= 0:
+            continue
+        lines.append(
+            subject_definition_sentence(
+                index=index,
+                category=record.get("category"),
+                name=record.get("name"),
+                description=record.get("description"),
+                picture_tokens=list(record.get("picture_tokens") or []),
+            )
+        )
+    return lines
+
+
+def _subject_supplies_sentences(
+    subject_records: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """summary 段里逐条说明「每个主体 supplies 什么」。"""
+
+    lines: list[str] = []
+    for record in subject_records or ():
+        token = str(record.get("token") or "").strip()
+        if not token:
+            continue
+        lines.append(
+            f"{token} supplies {subject_role_phrase(record.get('category'))} for this shot."
+        )
+    return lines
+
+
+def _subject_appearances(body: str, token: str) -> list[int]:
+    """正文里这个主体出现在哪几个镜头（按 ``[Shot N]`` 段落切）。"""
+
+    text = str(body or "")
+    if not token or token not in text:
+        return []
+    parts = re.split(r"\[Shot\s+(\d+)\]", text)
+    numbers: list[int] = []
+    for offset in range(1, len(parts) - 1, 2):
+        try:
+            number = int(parts[offset])
+        except (TypeError, ValueError):
+            continue
+        if token in parts[offset + 1] and number not in numbers:
+            numbers.append(number)
+    return numbers
+
+
+def _subject_ordinal(
+    token: str,
+    subject_records: Sequence[Mapping[str, Any]],
+) -> int:
+    """主体在清单里的序号（1 起）——说话人编号的回退值。"""
+
+    for record in subject_records or ():
+        if str(record.get("token") or "") != token:
+            continue
+        try:
+            return max(1, int(record.get("index") or 0))
+        except (TypeError, ValueError):
+            return 1
+    return 1
+
+
 def build_usage_declarations(
     pack: Mapping[str, Any],
     subject_by_token: Mapping[str, str] | None = None,
@@ -668,7 +922,11 @@ def build_usage_declarations(
     alias_to_token = pack.get("alias_to_token") or {}
     tweaks = dict(token_tweaks or pack.get("token_tweaks") or {})
     declarations: list[str] = []
+    bound_pictures = pack.get("picture_subject") or {}
     for token, role in picture_roles.items():
+        if token in bound_pictures:
+            # 已绑给主体的图由主体定义句声明（官方 §2.2：不另起 <Picture N> 行）。
+            continue
         name = _preferred_alias(token, token_to_alias, role)
         if role == ROLE_CHARACTER:
             subject = subject_by_token.get(token) or "the character"
@@ -701,6 +959,7 @@ def _supplies_sentences(pack: Mapping[str, Any]) -> list[str]:
     picture_roles = pack.get("picture_roles") or {}
     audio_roles = pack.get("audio_roles") or {}
     audio_sources = pack.get("audio_sources") or {}
+    audio_retentions = pack.get("audio_retentions") or {}
     video_roles = pack.get("video_roles") or {}
     sentences: list[str] = []
     for token, role in picture_roles.items():
@@ -711,10 +970,19 @@ def _supplies_sentences(pack: Mapping[str, Any]) -> list[str]:
             sentences.append(f"{token} supplies the environment, layout and composition.")
     for token, role in audio_roles.items():
         source = audio_sources.get(token, "standalone")
-        if role == ROLE_AMBIENT:
-            sentences.append(f"{token} supplies ambience and texture only.")
+        marker = str(audio_retentions.get(token) or "")
+        # 被选为整轨复用的那一路（「使用原声」指定 / 视频原声）：说明句写「完整音轨」，
+        # 不能还写「只借音色」——那与 retention_analysis 里的 fully_copy 自相矛盾。
+        if marker == "fully_copy":
+            sentences.append(f"{token} supplies the complete soundtrack, reused as is.")
         elif source == "video_soundtrack":
-            sentences.append(f"{token} supplies the original soundtrack, reused as is.")
+            sentences.append(
+                f"{token} supplies the original soundtrack as a reference only."
+                if marker == "reference"
+                else f"{token} supplies the original soundtrack, reused as is."
+            )
+        elif role == ROLE_AMBIENT:
+            sentences.append(f"{token} supplies ambience and texture only.")
         else:
             sentences.append(f"{token} supplies voice timbre only.")
     for token, role in video_roles.items():
@@ -738,12 +1006,24 @@ def build_ref_chinese_prompt(
     non_diegetic_music: str = "",
     free_prompt: str = "",
     shots: Sequence[tuple[float, str]] | None = None,
+    subjects: Any = None,
+    global_prompt_text: str = "",
 ) -> ChinesePromptResult:
     """Build the six-section Chinese Ref2VA structure from connected assets."""
 
     if reference_pack.get("schema") != "h3sd-h3/full-reference-pack-v1.0":
         raise ValueError("请连接H3SD_H3全参考素材管理节点")
     duration = float(duration_seconds)
+    # 主体表挂进参考包：编号、别名、保留标记一次算清，界面与内核共用同一份。
+    pack = attach_subjects(reference_pack, _coerce_subjects(subjects))
+    material_aliases: Mapping[str, str] = pack.get("alias_to_token", {})
+    subject_aliases: Mapping[str, str] = pack.get("subject_alias_to_token", {})
+    # 逐镜作用域：主体名与素材别名同一张表，主体优先。
+    merged_aliases: dict[str, str] = {**material_aliases, **subject_aliases}
+    # 全局作用域：只认素材别名——主体是逐镜编号的，全局段没有统一编号可指。
+    global_compiled, global_aliases = _compile_global_prompt(
+        global_prompt_text, material_aliases, subject_aliases
+    )
     body, shot_count, warnings = _build_shot_body(
         input_mode=input_mode,
         duration_seconds=duration,
@@ -755,43 +1035,48 @@ def build_ref_chinese_prompt(
         shot_3=shot_3,
         free_prompt=free_prompt,
         shots=shots,
+        global_text=global_compiled,
     )
-    alias_to_token: Mapping[str, str] = reference_pack.get("alias_to_token", {})
-    picture_roles: Mapping[str, str] = reference_pack.get("picture_roles", {})
-    token_to_alias: Mapping[str, str] = reference_pack.get("token_to_alias", {})
-    video_roles: Mapping[str, str] = reference_pack.get("video_roles", {})
-    video_retentions: Mapping[str, str] = reference_pack.get("video_retentions", {})
-    audio_roles: Mapping[str, str] = reference_pack.get("audio_roles", {})
-    audio_retentions: Mapping[str, str] = reference_pack.get("audio_retentions", {})
-    audio_sources: Mapping[str, str] = reference_pack.get("audio_sources", {})
-    audio_bindings = dict(reference_pack.get("audio_bindings", {}))
+    alias_to_token = merged_aliases
+    picture_roles: Mapping[str, str] = pack.get("picture_roles", {})
+    token_to_alias: Mapping[str, str] = pack.get("token_to_alias", {})
+    video_roles: Mapping[str, str] = pack.get("video_roles", {})
+    video_retentions: Mapping[str, str] = pack.get("video_retentions", {})
+    audio_roles: Mapping[str, str] = pack.get("audio_roles", {})
+    audio_retentions: Mapping[str, str] = pack.get("audio_retentions", {})
+    audio_sources: Mapping[str, str] = pack.get("audio_sources", {})
+    audio_bindings = dict(pack.get("audio_bindings", {}))
 
     definitions: list[str] = []
     retention: list[str] = []
-    subject_index = 1
-    picture_to_subject: dict[str, str] = {}
-    # 只有「出镜人物」才配一个 ``<Subject N>``：官方规范里 Subject 表示
-    # 可复用的可见内容，参考背景只占 ``<Picture N>``。
+    subject_records: list[Mapping[str, Any]] = list(pack.get("subjects") or [])
+    # 主体 → <Subject N>：官方主体清单里的编号一次算清——定义句、保留句、
+    # 摘要句、@ 解析与说话人共用这一份。
+    picture_to_subject: dict[str, str] = dict(pack.get("picture_subject") or {})
+    subject_index = len(subject_records)
+    # 旧工作流没有主体清单：只有「出镜人物」才配一个 <Subject N>。
     for token, role in picture_roles.items():
-        if role != ROLE_CHARACTER:
+        if role != ROLE_CHARACTER or token in picture_to_subject:
             continue
-        subject = f"<Subject {subject_index}>"
-        picture_to_subject[token] = subject
         subject_index += 1
+        picture_to_subject[token] = f"<Subject {subject_index}>"
 
     narration_body = _compile_narration_shortcuts(body)
-    dialogue_body, director_audio_bindings, speaker_by_picture, dialogue_aliases = (
+    dialogue_body, director_audio_bindings, speaker_by_subject, dialogue_aliases = (
         _compile_ref_dialogue_shortcuts(
             narration_body,
             alias_to_token=alias_to_token,
+            subject_alias_to_token=subject_aliases,
             picture_to_subject=picture_to_subject,
         )
     )
     # A relationship authored next to the actual line is more precise than a
     # legacy upload-card binding, so it wins without mutating the source pack.
     audio_bindings.update(director_audio_bindings)
-    compiled_body, remaining_aliases = _compile_aliases(dialogue_body, alias_to_token)
-    used_aliases = tuple(dict.fromkeys((*dialogue_aliases, *remaining_aliases)))
+    compiled_body, remaining_aliases = _compile_mentions(dialogue_body, merged_aliases)
+    used_aliases = tuple(
+        dict.fromkeys((*global_aliases, *dialogue_aliases, *remaining_aliases))
+    )
     if input_mode == "自由提示词":
         return ChinesePromptResult(
             compiled_body,
@@ -802,12 +1087,29 @@ def build_ref_chinese_prompt(
             used_aliases=used_aliases,
         )
 
-    # 官方六段里的主体定义：全部英文，逐条说清每份素材是什么、干什么用。
-    definitions.extend(build_usage_declarations(reference_pack, picture_to_subject))
+    # 官方六段里的主体定义：全部英文，逐条说清每个主体是什么、干什么用。
+    definitions.extend(build_subject_declarations(subject_records))
+    definitions.extend(build_usage_declarations(pack, picture_to_subject))
     for token, role in video_roles.items():
         name = _preferred_alias(token, token_to_alias, role)
         definitions.append(f"{token} is the {name}, referenced for {role}.")
     for token, role in audio_roles.items():
+        # 被选为整轨复用的那一路（「使用原声」指定 / 视频原声）：定义句要写「参考音轨」，
+        # 不能还写「只借音色」——那与 retention_analysis 里的 fully_copy 自相矛盾。
+        marker = str(audio_retentions.get(token) or "")
+        if marker == "fully_copy":
+            name = _preferred_alias(token, token_to_alias, role)
+            definitions.append(
+                f"{token} is the {name}, reused as the final audio track of this shot."
+            )
+            continue
+        if str(audio_sources.get(token) or "") == "video_soundtrack" and marker == "reference":
+            # 视频原声被降级：本镜的最终音轨取了别的路，它只作氛围/画面参考。
+            definitions.append(
+                f"{token} is the original soundtrack of the reference video, "
+                "referenced for atmosphere only."
+            )
+            continue
         if role == ROLE_AMBIENT:
             # 背景声已经由 ``build_usage_declarations`` 写过了。
             continue
@@ -815,11 +1117,11 @@ def build_ref_chinese_prompt(
         bound_picture = _clean(audio_bindings.get(token, ""))
         bound_subject = picture_to_subject.get(bound_picture, "")
         if bound_subject:
-            speaker_index = speaker_by_picture.get(bound_picture)
+            speaker_index = speaker_by_subject.get(bound_subject)
             if speaker_index is None:
                 # Backward compatibility for an older workflow that stored the
                 # relationship on the upload card but did not author a line.
-                speaker_index = list(picture_to_subject).index(bound_picture) + 1
+                speaker_index = _subject_ordinal(bound_subject, subject_records)
             definitions.append(
                 f"{token} is the {name}, used as the reference timbre and speaking style "
                 f"of {bound_subject} (S{speaker_index})."
@@ -836,9 +1138,22 @@ def build_ref_chinese_prompt(
 
     # 保留分析：官方两套固定标记（视觉四档、音频四档）。
     appearances = _shot_appearances(_shot_numbers(compiled_body))
+    bound_pictures = pack.get("picture_subject") or {}
+    for record in subject_records:
+        token = str(record.get("token") or "").strip()
+        if not token:
+            continue
+        marker = str(record.get("retention") or "partially_preserved")
+        detail = str(record.get("retention_detail") or "")
+        numbers = _subject_appearances(compiled_body, token)
+        shown = _shot_appearances(numbers) if numbers else appearances
+        retention.append(f"{token} (appears in {shown}): {marker} - {detail}.")
     for token, role in picture_roles.items():
         if not role:
             # 没有标注用途的素材：不产生定义句，也不产生保留句。
+            continue
+        if token in bound_pictures:
+            # 已绑给主体的图由主体保留句覆盖（官方 §2.2）。
             continue
         marker, detail = picture_retention_for(role)
         if token in picture_to_subject:
@@ -859,23 +1174,25 @@ def build_ref_chinese_prompt(
         marker, detail = audio_retention_for(role, source)
         stored = str(audio_retentions.get(token) or "")
         if stored in AUDIO_RETENTION_MARKERS and stored != marker:
+            # 用户在「参考声音」里改过保留标记：说明句要跟着标记走，不能还写着旧档的解释。
             marker = stored
+            detail = AUDIO_RETENTION_DETAILS.get(marker, detail)
         retention.append(f"{token}: {marker} - {detail}.")
 
     goal = _clean(compiled_body)
     compiled_body = _append_constraints(compiled_body, constraints)
-    soundscape = (
-        _clean(overall_soundscape)
-        or "Generate natural and accurate ambient and action sounds that match the visuals; "
-        "do not add unspecified dialogue."
-    )
+    # 留空＝这一段输出 N/A：界面两个文本框口径统一，用户不写就不写。
+    # 官方原文是「只有用户明确要求全片完全静音时才写 N/A」；本项目改成
+    # 「用户不写＝这一段不描述」——段不留空，也不替用户猜「这一镜要有环境声」。
+    soundscape = _clean(overall_soundscape) or "N/A"
     music = _clean(non_diegetic_music) or "N/A"
 
     # summary：任务类型前缀（官方枚举）+ 逐条 supplies 说明 + 时长与成片目标句。
     # 这一段完全由内核生成，因此是英文；用户自己写的画面内容留在
     # detailed_description 里，不混进结构段。
     task_types = build_task_type_prefix("Ref2VA", None, reference_pack)
-    supplies = _supplies_sentences(reference_pack)
+    supplies = _subject_supplies_sentences(subject_records)
+    supplies.extend(_supplies_sentences(pack))
     note = build_task_type_note(reference_pack)
     summary_parts = [f"[{task_types}]"]
     if supplies:
@@ -1026,6 +1343,25 @@ def _parse_balanced_storyboard(
     return [(round(starts[index], 3), parsed[index][1]) for index in range(count)]
 
 
+def _coerce_subjects(value: Any) -> list[Mapping[str, Any]]:
+    """主体清单：接受 JSON 字符串（节点输入）或已经解析好的列表。"""
+
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return []
+        value = parsed
+    if isinstance(value, Mapping):
+        value = [value]
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [item for item in value if isinstance(item, Mapping)]
+
+
 def _coerce_prompt_rows(value: Any) -> list[Mapping[str, Any]]:
     """把「分行提示词」统一成 ``[{start, end, text}]`` 列表。
 
@@ -1069,6 +1405,8 @@ def build_balanced_chinese_prompt(
     grid_order: str = "从左到右、从上到下",
     prompt_rows: Any = None,
     camera_focus: str = "",
+    subjects: Any = None,
+    global_prompt_text: str = "",
 ) -> ChinesePromptResult:
     """Balanced public UI for all five modes without translation or an API."""
 
@@ -1089,51 +1427,23 @@ def build_balanced_chinese_prompt(
         "non_diegetic_music": _strip_editor_heading(non_diegetic_music),
     }
     supplement = _strip_editor_heading(advanced_supplement)
-    director_controls: list[str] = []
-    control_ir: list[str] = []
-    if str(shot_size) not in ("", "自动/未指定"):
-        director_controls.append(f"Shot size: {_SHOT_SIZE_IR.get(str(shot_size), str(shot_size))}")
-        control_ir.append(f"shot_size={_SHOT_SIZE_IR.get(str(shot_size), str(shot_size))}")
-    if str(camera_movement) not in ("", "自动/未指定"):
-        director_controls.append(
-            f"Camera movement: {_CAMERA_MOVEMENT_IR.get(str(camera_movement), str(camera_movement))}"
-        )
-        control_ir.append(
-            f"movement={_CAMERA_MOVEMENT_IR.get(str(camera_movement), str(camera_movement))}"
-        )
-    if str(camera_speed) not in ("", "自动/未指定"):
-        director_controls.append(
-            f"Camera speed: {_CAMERA_SPEED_IR.get(str(camera_speed), str(camera_speed))}"
-        )
-        control_ir.append(f"speed={_CAMERA_SPEED_IR.get(str(camera_speed), str(camera_speed))}")
-    if str(motion_strength) not in ("", "自动/未指定"):
-        director_controls.append(
-            f"Subject motion amplitude: {_MOTION_STRENGTH_IR.get(str(motion_strength), str(motion_strength))}"
-        )
-        control_ir.append(
-            f"subject_motion_amplitude={_MOTION_STRENGTH_IR.get(str(motion_strength), str(motion_strength))}"
-        )
-    if mode == "Ref2VA" and str(n_grid) not in ("", "不使用N宫格"):
-        director_controls.append(
-            f"N-grid reference: interpret the storyboard as {n_grid} read in the order "
-            f"{grid_order}; the final video must keep no grid border, collage or split screen"
-        )
-    # 运镜焦点：单独一行落在 Director note 里，同时进 camera_control_ir 摘要行。
+    camera_text, camera_warnings = _camera_control_text(
+        shot_size, camera_movement, camera_speed, motion_strength
+    )
+    # 运镜焦点：官方无此参数，按自由文本原样写进正文（@ 别名照常编译）。
     focus_text = _clean(camera_focus)
-    focus_line = f"Camera focus: {focus_text}" if focus_text else ""
+    director_notes: list[str] = []
+    if camera_text:
+        director_notes.append(camera_text)
     if focus_text:
-        control_ir.append(f"focus={focus_text}")
-    if director_controls:
-        control_text = "; ".join(director_controls) + "."
-        if focus_line:
-            control_text += f"\n{focus_line}"
-        if control_ir:
-            control_text += "\ncamera_control_ir: " + "; ".join(control_ir) + "."
-        supplement = f"{supplement}\n{control_text}".strip() if supplement else control_text
-    elif focus_line:
-        control_text = focus_line
-        if control_ir:
-            control_text += "\ncamera_control_ir: " + "; ".join(control_ir) + "."
+        director_notes.append(focus_text)
+    if mode == "Ref2VA" and str(n_grid) not in ("", "不使用N宫格"):
+        director_notes.append(
+            f"N-grid reference: interpret the storyboard as {n_grid} read in the order "
+            f"{grid_order}; the final video must keep no grid border, collage or split screen."
+        )
+    if director_notes:
+        control_text = "\n".join(director_notes)
         supplement = f"{supplement}\n{control_text}".strip() if supplement else control_text
 
     if mode_kind == "passthrough":
@@ -1174,5 +1484,23 @@ def build_balanced_chinese_prompt(
     if mode == "Ref2VA":
         if reference_pack is None:
             raise ValueError("Ref2VA需要连接H3SD全参考素材包")
-        return build_ref_chinese_prompt(reference_pack=reference_pack, **kwargs)
-    return build_base_chinese_prompt(mode=mode, **kwargs)
+        kwargs["subjects"] = subjects
+        kwargs["global_prompt_text"] = global_prompt_text
+        result = build_ref_chinese_prompt(reference_pack=reference_pack, **kwargs)
+    else:
+        kwargs["global_prompt_text"] = global_prompt_text
+        result = build_base_chinese_prompt(mode=mode, **kwargs)
+    # 官方要求六段正文全英文：有中文就提醒，但不阻断生成。
+    warnings = list(result.warnings)
+    warnings.extend(camera_warnings)
+    warnings.extend(check_body_language(result.prompt, mode))
+    warnings.extend(_sound_length_warnings(overall_soundscape, non_diegetic_music))
+    return ChinesePromptResult(
+        prompt=result.prompt,
+        mode=result.mode,
+        input_mode=result.input_mode,
+        structure=result.structure,
+        shot_count=result.shot_count,
+        used_aliases=result.used_aliases,
+        warnings=warnings,
+    )

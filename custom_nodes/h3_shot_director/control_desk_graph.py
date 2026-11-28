@@ -235,6 +235,9 @@ def _build_reference_chain(
             bound_subject_alias="",
             alias=item["alias"],
             role=item.get("role") or ROLE_NONE_LABEL,
+            # 逐路保留标记（含「使用原声」强制出来的 fully_copy）要传到运行期，
+            # 否则预览里选的档位在成片时会被角色默认值覆盖掉。
+            retention=item.get("retention") or "",
         )
         audio_inputs[f"audio_{item['slot']}"] = upload.out(0)
     audio_manager = graph.node(
@@ -483,7 +486,9 @@ def _build_shot(
         # source 跳过模型音频解码，音轨取自参考视频原声 / 独立参考音频。
         audio_mode=audio_mode,
         # 原声优先级（参考视频原声 → 独立参考音频）就是从参考素材包里挑的。
+        # 「原声轨来自」选的是哪一路（"" / video:N / audio:N），运行期按它取轨；
         # 取不到时内核会回退成生成声音，并在运行报告里写明原因。
+        source_audio_select=str((config.get("sound") or {}).get("source_audio") or ""),
         **({"reference_pack": reference_pack} if reference_pack is not None else {}),
     )
 

@@ -25,41 +25,70 @@ from test_web_layout_contract import _compact, _css_rule, _read  # noqa: E402
 # --------------------------------------------------------------------------- #
 # 1. 主体参考素材：固定两行 + 下拉可复选 + 微调框在行内
 # --------------------------------------------------------------------------- #
-def test_usage_panel_has_two_fixed_rows():
-    """两行固定存在：参考人物、参考背景，不增不删。"""
+def test_subject_panel_is_a_list_of_rows():
+    """主体面板是**逐条添加**的清单：可增可删，不再是固定两行。"""
 
     usage = _read("h3sd_usage.js")
-    match = re.search(r"const BUCKETS = \[(.*?)\];", usage, re.S)
-    assert match, "主体参考素材面板必须有固定的行定义"
-    body = match.group(1)
-    assert body.count("{ key:") == 2, "主体参考素材必须正好两行"
-    assert '"character", label: "参考人物"' in body, "第一行是参考人物"
-    assert '"background", label: "参考背景"' in body, "第二行是参考背景"
+    assert "＋ 添加主体" in usage, "面板要能逐条添加主体"
+    assert "subjects" in usage, "主体清单存在 shot.subjects 上"
+    assert "rows.push(" in usage, "添加主体要往清单里追加一行"
+    assert "rows.splice(" in usage, "删除主体要把这一行摘掉"
+    # 旧的「固定两行 / 三选一用途」必须下线。
+    assert "const BUCKETS =" not in usage, "固定两行的行定义要下线"
+    assert "USAGE_ROLE_OPTIONS" not in usage, "主体参考素材不再用三选一用途下拉"
 
 
-def test_usage_picker_opens_a_multi_select_dropdown():
+def test_subject_row_has_name_type_and_description():
+    """一行三部分：名称（可编辑）＋ 类型（官方四类下拉）＋ 描述。"""
+
+    usage = _read("h3sd_usage.js")
+    assert "subject.name = nameInput.value" in usage, "名称必须可编辑并写回主体"
+    assert "subject.category = value" in usage, "类型必须写回主体"
+    assert "subject.description = value" in usage, "描述必须写回主体"
+    assert "subjectCategoryOptions()" in usage, "类型下拉取官方四类（不硬编码第二份）"
+    assert "effectiveSubjects" in usage, "有效主体的判定要有一份实现"
+    assert "h3sd-subject-index" in usage, "行内要显示有效编号"
+
+
+def test_subject_picker_opens_a_multi_select_dropdown():
     """点输入框展开下拉清单，可多选：不是原生单选下拉。"""
 
     usage = _read("h3sd_usage.js")
-    assert "h3sd-picker-field" in usage, "素材引用要用一个可点击的输入框"
+    assert "h3sd-picker-field" in usage, "参考图要用一个可点击的输入框"
     assert "h3sd-picker-menu" in usage, "点输入框要展开下拉清单"
     assert "h3sd-picker-item" in usage, "下拉清单里要能逐项点选"
-    # 旧的「用途单选下拉」必须下线：它是三选一，改不了多选。
-    assert "h3sd-usage-role" not in usage, "旧的用途单选下拉没有下线"
-    assert "USAGE_ROLE_OPTIONS" not in usage, "主体参考素材不再用三选一用途下拉"
-    # 勾选是「切」出来的：点一下选中、再点一下取消。
-    assert "toggleMaterial" in usage, "点选要能反复切换（可复选）"
+    assert "togglePicture" in usage, "点选要能反复切换（可复选）"
+    assert "subject.pool_ids" in usage, "参考图要写回这个主体的绑定列表"
 
 
-def test_usage_tweak_box_sits_inside_the_row():
-    """微调提示词框跟在「参考人物 / 参考背景」框后面，并且是每份素材一个。"""
+def test_subject_panel_columns_are_fixed():
+    """同组多行控件列宽固定：名称 / 类型 / 描述 / 删除。"""
 
-    usage = _read("h3sd_usage.js")
-    assert "body.append(picker, tweaks)" in usage, "微调框必须排在素材输入框后面"
-    assert "h3sd-usage-tweaks" in usage, "微调框要挂在行内"
-    # 粒度：每份素材一个微调框（后端 usage_tweaks 就是按素材存的）。
-    assert "shot.usage_tweaks[entry.id]" in usage, "微调提示词必须写回这一份素材"
-    assert "h3sd-usage-tweak-label" in usage, "每个微调框都要标明是哪一份素材"
+    main = _read("h3_shot_director.js")
+    match = re.search(r"\.h3sd-subject-row\{([^}]*)\}", main)
+    assert match, "主体行要有固定的列宽"
+    body = match.group(1).replace(" ", "")
+    assert "grid-template-columns:104px148pxminmax(0,1fr)auto" in body
+
+
+def test_mention_menu_puts_subjects_first():
+    """@ 候选：主体在前、素材在后。"""
+
+    common = _read("h3sd_common.js")
+    assert "export function subjectMentions" in common, "主体候选要有一份实现"
+    match = re.search(r"export function shotMentions\([^)]*\)\s*\{([^}]*)", common, re.S)
+    assert match, "逐镜提及表要有一份实现"
+    assert "subjectMentions(state, shot)" in match.group(1), "主体候选必须排在素材前面"
+
+
+def test_mention_blocks_can_be_deleted_whole():
+    """@ 引用整块删除：块区间计算 + 退格/删除拦截 + 双击整块选中。"""
+
+    common = _read("h3sd_common.js")
+    assert "export function mentionBlocks" in common, "要有块区间计算"
+    assert "deleteMentionBlock" in common, "退格/删除要拦下来整块删"
+    assert 'addEventListener("dblclick"' in common, "双击要能整块选中"
+    assert "mentionBlocks(input.value, mentions())" in common, "块边界要用同一张别名表"
 
 
 def test_usage_selection_turns_the_material_on():
@@ -78,6 +107,14 @@ def test_global_params_open_by_default():
 
     main = _read("h3_shot_director.js")
     assert re.search(r"globalDrawer\.open\s*=\s*true", main), "全局参数必须默认展开"
+
+
+def test_shot_settings_drawer_open_by_default():
+    """镜头设定抽屉默认展开（新建分镜直接看到 5 个镜头参数）。"""
+
+    main = _read("h3_shot_director.js")
+    assert "lensDrawer" in main, "镜头设定抽屉不能删"
+    assert re.search(r"lensDrawer\.open\s*=\s*true", main), "镜头设定抽屉必须默认展开"
 
 
 def test_final_prompt_drawer_collapsed_by_default():
@@ -301,10 +338,15 @@ def test_prompt_boxes_use_the_parameter_metrics():
 
 
 def test_prompt_box_starts_with_one_row():
-    """文本框初始行数＝1：textarea 默认 2 行会比旁边的下拉框高一截。"""
+    """文本框初始行数＝1：textarea 默认 2 行会比旁边的下拉框高一截。
+
+    但**内容里有多行**时要按行数给足：切换分镜会重建框（新框还没进 DOM，
+    量不到内容高度），只给一行的话多行内容切回来就看不见了。
+    """
 
     common = _read("h3sd_common.js")
-    assert "input.rows = Math.max(1, Number(rows) || 1);" in common, "提示词框要默认一行"
+    assert "input.rows = Math.max(1, Number(rows) || 1" in common, "提示词框要默认一行"
+    assert "contentRows" in common, "多行内容要按行数给足初始高度"
     assert "rows = 1," in common, "promptBox 的 rows 默认值是 1"
 
 

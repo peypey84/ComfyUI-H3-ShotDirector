@@ -12,6 +12,7 @@ ComfyUI 服务端的请求体上限是 ``--max-upload-size``（默认 100MB）�
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -61,6 +62,58 @@ def chunk_path(token: str) -> Path:
     return staging_dir() / f"{check_token(token)}.part"
 
 
+def meta_path(token: str) -> Path:
+    """某个上传标识的元数据文件（记着文件名与总长度）。"""
+    return staging_dir() / f"{check_token(token)}.json"
+
+
+def write_meta(token: str, name: str, total: int) -> None:
+    """记下这次上传的文件名与总长度。
+
+    提交时要核对「已收字节 == 总长度」：没有它就分不清「传完了」和
+    「传到一半断了」—— 半截视频进了输入目录，问题会被推迟到跑节点时才炸。
+    """
+    payload = json.dumps(
+        {"name": str(name or ""), "total": int(total or 0)},
+        ensure_ascii=False,
+    )
+    meta_path(token).write_text(payload, encoding="utf-8")
+
+
+def staged_status(token: str) -> dict[str, Any]:
+    """这次暂存上传的状态：已收字节、声明的总长度、够不够提交。
+
+    提交前必须核对：没传完就提交，输入目录里就会出现半截视频，
+    问题会被推迟到跑节点时才炸。
+    """
+
+    clean = check_token(token)
+    meta = read_meta(clean)
+    path = chunk_path(clean)
+    received = path.stat().st_size if path.exists() else 0
+    total = int(meta.get("total") or 0)
+    return {
+        "name": str(meta.get("name") or ""),
+        "received": received,
+        "total": total,
+        "ready": bool(total) and received >= total,
+        "path": str(path),
+    }
+
+
+def read_meta(token: str) -> dict[str, Any]:
+    """读出这次上传的元数据；没有（或坏了）就返回空字典。"""
+    try:
+        raw = meta_path(token).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def append_chunk(
     token: str,
     offset: int,
@@ -91,6 +144,8 @@ def append_chunk(
     with open(path, mode) as handle:
         handle.write(payload)
     received = current + len(payload)
+    # 文件名与总长度一并记下：提交阶段要靠它核对「传完了没」。
+    write_meta(clean, name, size)
     return {
         "token": clean,
         "name": str(name or ""),
@@ -119,9 +174,13 @@ def discard_staged(token: str) -> bool:
     try:
         path.unlink()
     except FileNotFoundError:
-        return False
+        pass
     except OSError:
-        return False
+        pass
+    try:
+        meta_path(token).unlink()
+    except (FileNotFoundError, OSError, ValueError):
+        pass
     return True
 
 
@@ -130,16 +189,18 @@ def sweep_stale(max_age: int = STALE_SECONDS) -> int:
 
     limit = time.time() - max(0, int(max_age))
     removed = 0
-    try:
-        entries = list(staging_dir().glob("*.part"))
-    except OSError:
-        return 0
-    for entry in entries:
+    # 分片文件与它的元数据一起清：只清一半会在临时目录里堆垃圾。
+    for pattern in ("*.part", "*.json"):
         try:
-            if entry.stat().st_mtime > limit:
-                continue
-            entry.unlink()
-            removed += 1
+            entries = list(staging_dir().glob(pattern))
         except OSError:
             continue
+        for entry in entries:
+            try:
+                if entry.stat().st_mtime > limit:
+                    continue
+                entry.unlink()
+                removed += 1
+            except OSError:
+                continue
     return removed

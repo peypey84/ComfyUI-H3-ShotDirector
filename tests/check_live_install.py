@@ -42,6 +42,30 @@ REQUIRED_JS_STRINGS = {
         "allowedModesForContinuity",
         "独立分镜",
         "高级多参续镜",
+
+        # 本轮：分镜进度条按镜推进（第一镜出片后跳 100%、下一镜归零、总进度逐镜推进）
+        "function isExporterNodeId",
+        "stageFromNodes(nodes, nextShotIndex)",
+        "if (item.exported) markShotCompleted(node, Number(index));",
+        "stagePercent: switched ? 0 : Math.max(runtime.stagePercent, shotPercent)",
+
+        # 第 41 节：上传素材多选混选 + 分片上传 + 抽屉状态按分镜记
+        "uploadReferenceMaterials",
+        "MEDIA_ACCEPT",
+        "bindDrawer(",
+        "resetDrawerStates",
+
+        # 第 42 节：生成声音模式也有「参考声音来源」下拉 + 主参考锁定 + 复用两档置灰
+        'field("参考声音来源"',
+        "生成声音用不到",
+        "reference 🔒 本镜主参考",
+
+        # 第 44 节：两段声音紧凑排列 + 官方口径进提示 + 留空＝N/A
+        "h3sd-source-audio",
+        "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)",
+        "官方原文：1–4 个英文句子",
+        "官方原文：1–3 个英文句子",
+        "留空＝输出 N/A",
     ),
     "h3sd_common.js": (
         "export function effectiveContinuityMode",
@@ -52,6 +76,18 @@ REQUIRED_JS_STRINGS = {
         "export function normaliseContinuityMode",
         "独立分镜",
         "高级多参续镜",
+
+        # 第 41 节：扩展名清单 / 分片上传 / 进度弹窗 / 抽屉状态
+        "MEDIA_EXTENSIONS_BY_KIND",
+        "uploadAssetInChunks",
+        "openProgressDialog",
+        "bindDrawer",
+        "resetDrawerStates",
+        "DIRECT_POST_LIMIT",
+
+        # 第 42 节：显式选择（不回退）＋生成声音模式的主参考告警
+        "export function sourceAudioSelection",
+        'if (mode === "generate")',
     ),
 }
 
@@ -62,13 +98,15 @@ REQUIRED_NODES = (
     "H3SD_VisionCoreLoader",
 )
 
-#: 全部 21 条路由：GET 过去不是 404 就算在（POST 路由会回 405，同样证明存在）。
+#: 全部 23 条路由：GET 过去不是 404 就算在（POST 路由会回 405，同样证明存在）。
 ROUTES = (
     "/h3sd/meta",
     "/h3sd/materials/files",
     "/h3sd/materials/project-subdir",
     "/h3sd/materials/import",
     "/h3sd/materials/delete",
+    "/h3sd/materials/upload-chunk",
+    "/h3sd/materials/upload-commit",
     "/h3sd/director-pack/export",
     "/h3sd/director-pack/upload",
     "/h3sd/director-pack/import",
@@ -201,6 +239,8 @@ def check_online_js() -> int:
     assert status == 200, f"线上 h3_shot_director.js 返回 {status}"
     online = body.decode("utf-8")
     assert 'toggleRow("引用上段"' not in online, "「引用上段」开关必须下线"
+    # 两段声音不再有「写 N/A」快捷：留空就等于 N/A。
+    assert '"写 N/A"' not in online, "「写 N/A」按钮必须下线（留空＝N/A）"
     return checked
 
 
