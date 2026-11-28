@@ -2937,7 +2937,7 @@ function openWorkbench(node, state, refreshEntry) {
     dialogueDrawer.append(el("summary", "", "台词与画面文字"));
     bindDrawer(dialogueDrawer, { key: "dialogue", defaultOpen: false, shotId: current.id });
     const dialogueGrid = el("div", "h3sd-drawer-grid");
-    const dialogueDuration = dialogueDurationSeconds(current, state.globals);
+    const dialogueDuration = shotDurationSeconds(current, state.globals);
     const dialogue = current.dialogue ?? (current.dialogue = defaultDialogue());
     const dialogueSpeakers = Array.isArray(dialogue.speakers)
       ? dialogue.speakers
