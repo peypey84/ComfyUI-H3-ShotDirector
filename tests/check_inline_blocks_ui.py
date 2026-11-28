@@ -157,6 +157,72 @@ try {
   const nestedBlocks = common.scanInlineBlocks(nestedInput.value);
   const nestedChips = [...nested.wrap.querySelectorAll(".h3sd-block-chip")].map(function (c) { return c.textContent; });
 
+  // 7) 退出块输入：Esc 一次跳出块；方向键在块边界也一次跳出。
+  let focusSeen = null;
+  const exitBox = common.promptBox({
+    value: LEAD + OPEN + TEXT + CLOSE,
+    onChange(){}, onCommit(){},
+    onBlockFocus(block){ focusSeen = block ? block.id : null; },
+  });
+  document.body.prepend(exitBox.wrap);
+  const exitInput = exitBox.wrap.querySelector("textarea");
+  const insideCaret = LEAD.length + OPEN.length + 2;
+  exitInput.focus();
+  exitInput.setSelectionRange(insideCaret, insideCaret);
+  exitInput.dispatchEvent(new Event("select", { bubbles: true }));
+  const focusInside = focusSeen;
+  exitInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  const escCaret = exitInput.selectionStart;
+  const exitBlock = common.scanInlineBlocks(exitInput.value)[0];
+  const escOutside = !!exitBlock && escCaret >= exitBlock.end;
+  const focusOutside = focusSeen;
+  const contentEnd = LEAD.length + OPEN.length + TEXT.length;
+  exitInput.setSelectionRange(contentEnd, contentEnd);
+  exitInput.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+  const arrowCaret = exitInput.selectionStart;
+  const arrowOutside = !!exitBlock && arrowCaret >= exitBlock.end;
+
+  // 8) ＋台词：选中的正文变成台词块（选中的字整段进块里）。
+  const wrapBox = common.promptRowBox({
+    rows: [{ start: 0, end: 5, text: LEAD + TEXT }],
+    duration: 5,
+    onChange(){}, onCommit(){},
+  });
+  document.body.prepend(wrapBox.wrap);
+  const wrapInput = wrapBox.wrap.querySelector("textarea");
+  wrapInput.focus();
+  wrapInput.setSelectionRange(LEAD.length, LEAD.length + TEXT.length);
+  const wrapResult = wrapBox.insertBlock("dialogue");
+  const wrapBlocks = common.scanInlineBlocks(wrapInput.value);
+  const wrapChips = [...wrapBox.wrap.querySelectorAll(".h3sd-block-chip")].map(function (c) { return c.textContent; });
+
+  // 9) 选区落在已有块的内容里 → 把那个块改成另一种类（不套块）。
+  const convBox = common.promptRowBox({
+    rows: [{ start: 0, end: 5, text: LEAD + OPEN + TEXT + CLOSE }],
+    duration: 5,
+    onChange(){}, onCommit(){},
+  });
+  document.body.prepend(convBox.wrap);
+  const convInput = convBox.wrap.querySelector("textarea");
+  convInput.focus();
+  convInput.setSelectionRange(LEAD.length + OPEN.length, LEAD.length + OPEN.length + TEXT.length);
+  const convResult = convBox.insertBlock("visible_text");
+  const convBlocks = common.scanInlineBlocks(convInput.value);
+
+  // 10) 选区横跨定界符 → 不套块：正文一个字不动。
+  const crossBox = common.promptRowBox({
+    rows: [{ start: 0, end: 5, text: LEAD + OPEN + TEXT + CLOSE }],
+    duration: 5,
+    onChange(){}, onCommit(){},
+  });
+  document.body.prepend(crossBox.wrap);
+  const crossInput = crossBox.wrap.querySelector("textarea");
+  crossInput.focus();
+  crossInput.setSelectionRange(LEAD.length + OPEN.length - 2, LEAD.length + OPEN.length + TEXT.length);
+  const crossBefore = crossInput.value;
+  const crossResult = crossBox.insertBlock("dialogue");
+  const crossAfter = crossInput.value;
+
   out.textContent = JSON.stringify({
     markerMatchesBackend: OPEN === M.open && CLOSE === M.close && OPEN_TEXT === M.openText,
     sameChars: overlay.textContent === full,
@@ -192,6 +258,27 @@ try {
     typedCaretBefore: typedBefore.caret,
     typedCaretAfter: typedAfter.caret,
     refilledValue: refilled.value,
+    focusInside: focusInside,
+    focusOutside: focusOutside,
+    escOutside: escOutside,
+    escCaret: escCaret,
+    arrowOutside: arrowOutside,
+    arrowCaret: arrowCaret,
+    wrapAction: wrapResult ? wrapResult.action : null,
+    wrapId: wrapResult ? wrapResult.id : null,
+    wrapValue: wrapInput.value,
+    wrapCount: wrapBlocks.length,
+    wrapKind: wrapBlocks[0] ? wrapBlocks[0].kind : null,
+    wrapContent: wrapBlocks[0] ? wrapBlocks[0].content : null,
+    wrapChips: wrapChips,
+    convAction: convResult ? convResult.action : null,
+    convPreviousId: convResult ? convResult.previousId : null,
+    convId: convResult ? convResult.id : null,
+    convCount: convBlocks.length,
+    convKind: convBlocks[0] ? convBlocks[0].kind : null,
+    convContent: convBlocks[0] ? convBlocks[0].content : null,
+    crossAction: crossResult ? crossResult.action : null,
+    crossUnchanged: crossBefore === crossAfter,
   });
 } catch (e) {
   out.textContent = "ERR " + ((e && e.stack) || e);
@@ -361,6 +448,49 @@ def main() -> int:
     assert result["nestedChips"] == [TEXT, EXPECTED_PLACEHOLDER], (
         "新块没落在原块后面：%r" % result["nestedChips"]
     )
+    assert result["focusInside"] == "d1", (
+        "光标在块里时没有上报所在的块：%s" % result["focusInside"]
+    )
+    assert result["escOutside"], (
+        "Esc 没有把光标带出块：%s" % result["escCaret"]
+    )
+    assert result["focusOutside"] is None, (
+        "Esc 之后还报着在块里：%s" % result["focusOutside"]
+    )
+    assert result["arrowOutside"], (
+        "方向键没有一次跳出块（要连按好几次穿零宽定界符）：%s" % result["arrowCaret"]
+    )
+    assert result["wrapAction"] == "wrapped", (
+        "选中的正文没有被包成块：%s" % result["wrapAction"]
+    )
+    assert result["wrapCount"] == 1 and result["wrapKind"] == "dialogue", (
+        "包出来的块不对：%s" % json.dumps(result, ensure_ascii=False)
+    )
+    assert result["wrapContent"] == TEXT, (
+        "包出来的块内容不对：%s" % result["wrapContent"]
+    )
+    assert result["wrapChips"] == [TEXT], (
+        "包出来的块没渲染成 chip：%s" % result["wrapChips"]
+    )
+    assert result["wrapValue"] == LEAD + EXPECTED_OPEN + TEXT + EXPECTED_CLOSE, (
+        "包块后的正文不对：%r" % result["wrapValue"]
+    )
+    assert result["convAction"] == "converted", (
+        "已有块没有转成另一种类：%s" % result["convAction"]
+    )
+    assert result["convPreviousId"] == "d1", (
+        "转块时旧 id 不对：%s" % result["convPreviousId"]
+    )
+    assert result["convCount"] == 1 and result["convKind"] == "visible_text", (
+        "转块后的块不对：%s" % json.dumps(result, ensure_ascii=False)
+    )
+    assert result["convContent"] == TEXT, (
+        "转块后内容丢了：%s" % result["convContent"]
+    )
+    assert result["crossAction"] == "blocked", (
+        "选区跨到块上时没有拦住：%s" % result["crossAction"]
+    )
+    assert result["crossUnchanged"], "选区跨到块上时正文被改了"
     print("[OK] 前后端定界符编码逐字一致（零宽 %d 字符）" % len(EXPECTED_OPEN))
     print("[OK] 镜像层与输入框字符完全一致（%d 字，光标不错位）" % result["valueLen"])
     print("[OK] 块前面不留空白：%.2f px" % result["gap"])
@@ -370,6 +500,10 @@ def main() -> int:
     print("[OK] 复制剥掉定界符：%s" % result["copied"])
     print("[OK] 插入后光标落在定界符之间")
     print("[OK] 旧格式定界符照样认（老项目零改动）")
+    print("[OK] Esc 一次退出块输入；方向键在块边界也一次跳出")
+    print("[OK] ＋台词把选中的正文变成台词块：%s" % result["wrapContent"])
+    print("[OK] 选区落在已有块里 → 改块种类，不套块（%s → %s）" % (result["convPreviousId"], result["convId"]))
+    print("[OK] 选区跨到定界符上 → 拦下不套块")
     return 0
 
 

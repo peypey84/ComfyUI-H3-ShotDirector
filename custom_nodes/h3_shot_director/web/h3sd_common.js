@@ -2885,7 +2885,7 @@ const INLINE_BLOCK_OLD_CLOSE = /«\/(台词|文字)»/g;
 const INLINE_BLOCK_OLD_ID = /^[dv]\d+$/;
 
 /** 块 id 里的序号（d12 → 12）；认不出来就当 1。 */
-const inlineBlockIndex = (id) => {
+export const inlineBlockIndex = (id) => {
   const digits = String(id ?? "").replace(/\D/g, "");
   const number = Number.parseInt(digits || "1", 10);
   return Math.max(1, Math.min(127, Number.isFinite(number) ? number : 1));
@@ -3307,6 +3307,8 @@ export function promptBox({
   onCommit = null,
   /* 点块回调：命中内联块时把块交出去，让上层弹参数浮层。 */
   onBlockClick = null,
+  /* 光标进出块时上报（上层据此提示「Esc 退出块输入」）。 */
+  onBlockFocus = null,
   compact = false,
   autoGrow = true,
   rows = 1,
@@ -3496,6 +3498,44 @@ export function promptBox({
   };
 
   /**
+   * 光标现在落在哪个块里（内容区间内）；不在块里返回 null。
+   *
+   * 「在块里」＝光标在开定界符之后、闭定界符之前（含两端）：
+   * 这时候打进框里的字会进块里；越过闭定界符就是块外了。
+   */
+  const blockAtCaret = () => {
+    const caret = input.selectionStart ?? 0;
+    const block = scanInlineBlocks(input.value).find(
+      (item) => caret >= item.content_start && caret <= item.content_end,
+    );
+    return block ?? null;
+  };
+
+  /** 把「光标现在在哪个块」报给上层（上层据此提示「Esc 退出块输入」）。 */
+  const reportBlockFocus = () => {
+    if (!onBlockFocus) return;
+    onBlockFocus(blockAtCaret(), { input });
+  };
+
+  /**
+   * 退出块输入：光标跳到块的**外面**（闭定界符之后）。
+   *
+   * 块用的是零宽定界符：光标停在块内容末尾时，闭定界符还剩 5 个零宽字符，
+   * 用方向键得连按 5 次才出得去 —— 用户会以为「被困在块里」。
+   * Esc 一下就出去；方向键在块边界也一次跳出去。
+   *
+   * @returns {boolean} 这次是否真的退出了块
+   */
+  const exitInlineBlock = () => {
+    const block = blockAtCaret();
+    if (!block) return false;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(block.end, block.end);
+    reportBlockFocus();
+    return true;
+  };
+
+  /**
    * 在光标处插入一段文字（内联块的定界符就是这么插进去的）。
    *
    * @param {string} text 要插入的文字
@@ -3507,6 +3547,26 @@ export function promptBox({
     const caret = at === null ? (input.selectionStart ?? input.value.length) : at;
     input.value = `${input.value.slice(0, caret)}${text}${input.value.slice(caret)}`;
     const next = caret + (caretOffset === null ? text.length : caretOffset);
+    onChange?.(input.value);
+    refresh();
+    onCommit?.();
+    return next;
+  };
+
+  /**
+   * 用 text **替换当前选区**；返回插入后光标应落在的位置。
+   *
+   * 「把选中的文字变成台词块」靠它：选中的字整段进块里，不会留在块外。
+   *
+   * @param {string} text 要写进去的文字
+   * @param {number|null} caretOffset 光标落在新文字的哪个位置
+   * @returns {number} 光标应落在的位置
+   */
+  const replaceSelection = (text, caretOffset = null) => {
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    input.value = `${input.value.slice(0, start)}${text}${input.value.slice(end)}`;
+    const next = start + (caretOffset === null ? text.length : caretOffset);
     onChange?.(input.value);
     refresh();
     onCommit?.();
@@ -3595,6 +3655,7 @@ export function promptBox({
       onChange?.(input.value);
       refresh();
       renderMenu();
+      reportBlockFocus();
       return;
     }
     /* 内联块整理：块里有真话了，占位符让位；空块补回占位符（空块也要看得见）。 */
@@ -3606,9 +3667,15 @@ export function promptBox({
     onChange?.(input.value);
     refresh();
     renderMenu();
+    reportBlockFocus();
   });
   input.addEventListener("scroll", syncScroll);
   input.addEventListener("click", handleBlockClick);
+  /* 光标进出块：报给上层（提示「Esc 退出块输入」）。 */
+  input.addEventListener("click", reportBlockFocus);
+  input.addEventListener("keyup", reportBlockFocus);
+  input.addEventListener("select", reportBlockFocus);
+  input.addEventListener("focus", reportBlockFocus);
   /* 复制：把定界符剥掉 —— 用户复制的是台词原文，不是内部标记。 */
   input.addEventListener("copy", (event) => {
     const clipboard = event.clipboardData;
@@ -3625,7 +3692,31 @@ export function promptBox({
     event.preventDefault();
   });
   input.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") popup.hide();
+    /* Esc：先关 @ 菜单；光标在块里就顺手退出块输入。 */
+    if (event.key === "Escape") {
+      popup.hide();
+      if (exitInlineBlock()) event.preventDefault();
+      return;
+    }
+    /* 方向键在块边界一次跳出：不用连按 5 次穿过零宽定界符。 */
+    if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+      const caret = input.selectionStart ?? 0;
+      const anchor = input.selectionEnd ?? caret;
+      if (anchor === caret) {
+        const blocks = scanInlineBlocks(input.value);
+        const hit =
+          event.key === "ArrowRight"
+            ? blocks.find((block) => caret === block.content_end)
+            : blocks.find((block) => caret === block.content_start);
+        if (hit) {
+          event.preventDefault();
+          const to = event.key === "ArrowRight" ? hit.end : hit.start;
+          input.setSelectionRange(to, to);
+          reportBlockFocus();
+          return;
+        }
+      }
+    }
     if (event.key === "Backspace" || event.key === "Delete") {
       if (deleteEmptyInlineBlock(event)) return;
       deleteMentionBlock(event);
@@ -3646,7 +3737,10 @@ export function promptBox({
    * 就不会离开输入框；一旦这里还延时关菜单，机器慢的时候 mouseup 落在
    * 菜单关掉之后，click 就落空了，文件名一个字符都打不出来。
    */
-  input.addEventListener("blur", () => { popup.hide(); });
+  input.addEventListener("blur", () => {
+    popup.hide();
+    onBlockFocus?.(null, { input });
+  });
   // 用户拖 textarea 下沿改高度、或滚动条出现导致可用宽度变化时，镜像层要重新对齐
   if (typeof ResizeObserver !== "undefined") {
     /* 建框的时候它**还没进 DOM**，量不到 scrollHeight，高度会停在 1 行；
@@ -3665,7 +3759,7 @@ export function promptBox({
     }).observe(input);
   }
   refresh();
-  return { wrap, input, refresh, renderMenu, insertAtCaret };
+  return { wrap, input, refresh, renderMenu, insertAtCaret, replaceSelection };
 }
 
 /**
@@ -3785,6 +3879,10 @@ export function promptRowBox({
   onCommit = null,
   /* 点块回调：命中内联块时把块交出去。 */
   onBlockClick = null,
+  /* 光标进出块时上报（上层据此提示「Esc 退出块输入」）。 */
+  onActiveBlock = null,
+  /* 参数表里已占用的块 id：新块不能重号（参数按 id 绑定，重号会串位）。 */
+  reservedBlockIds = () => [],
 } = {}) {
   const wrap = el("div", "h3sd-prompt-rows");
   const list = el("div", "h3sd-prompt-row-list");
@@ -3880,6 +3978,7 @@ export function promptRowBox({
         },
         onCommit,
         onBlockClick,
+        onBlockFocus: (block, detail) => onActiveBlock?.(block, detail),
       });
       box.input.addEventListener("focus", () => {
         focusedBox = box;
@@ -3918,28 +4017,101 @@ export function promptRowBox({
   }
 
   /**
-   * 插入一个内联块：定界符插进当前聚焦的那一行，光标落在两个定界符之间。
+   * 插入／转换一个内联块。
    *
-   * 没有聚焦的行就插到**最后一行**的末尾（总得有个地方插）。
+   * 三种情形（看光标与选区）：
+   *   ① **有选区、选区在纯正文里** → 把选中的文字**包成新块**
+   *      （「点＋台词把选定的文字变成台词」就是这一条）。
+   *   ② **有选区、选区落在某个已有块的内容里** → 把那个块**改成目标种类**
+   *      （台词块 ⇄ 画面文字块）。块不能套块，所以不新建块。
+   *   ③ **没有选区** → 在光标处插一个空块（老行为）。
+   *
+   * 选区横跨定界符（选到了块标记）→ 什么都不改：套块会套出嵌套。
+   *
+   * 没有聚焦的行就当最后一行的末尾（总得有个地方插）。
+   *
+   * @param {string} kind 块的种类：dialogue / visible_text
+   * @returns {object|null} {kind, id, action, message}
    */
-  const insertBlock = (kind, blockId) => {
+  const insertBlock = (kind) => {
     const box = focusedBox || rowBoxes[rowBoxes.length - 1];
     if (!box) return null;
-    const open = inlineBlockMarker(kind, blockId);
-    const close = inlineBlockEndMarker(kind);
+    const label = INLINE_BLOCK_LABELS[kind] ?? "块";
+    const value = box.input.value;
+    const selStart = box.input.selectionStart ?? 0;
+    const selEnd = box.input.selectionEnd ?? selStart;
+    const selected = value.slice(selStart, selEnd);
+    const blocks = scanInlineBlocks(value);
+    const hasSelection = selEnd > selStart && selected.trim().length > 0;
+    /* 分配块 id：正文里这个种类已用掉的序号、参数表已占用的 id，都要避开。 */
+    const allocateId = () => {
+      const used = new Set(
+        blocks
+          .filter((block) => block.kind === kind)
+          .map((block) => inlineBlockIndex(block.id)),
+      );
+      const reserved = new Set(reservedBlockIds().map((id) => String(id ?? "")));
+      let index = 1;
+      while (index < 127 && (used.has(index) || reserved.has(inlineBlockId(kind, index)))) {
+        index += 1;
+      }
+      return inlineBlockId(kind, index);
+    };
+    if (hasSelection) {
+      const overlap = blocks.filter((block) => selStart < block.end && selEnd > block.start);
+      if (!overlap.length) {
+        /* ① 纯正文里的选区 → 包成新块。 */
+        const id = allocateId();
+        const open = inlineBlockMarker(kind, id);
+        const close = inlineBlockEndMarker();
+        const caret = box.replaceSelection(
+          `${open}${selected}${close}`,
+          open.length + selected.length,
+        );
+        box.input.focus({ preventScroll: true });
+        box.input.setSelectionRange(caret, caret);
+        return { kind, id, action: "wrapped", message: `已把选中的文字变成${label}块` };
+      }
+      if (overlap.length === 1) {
+        const block = overlap[0];
+        if (selStart >= block.content_start && selEnd <= block.content_end) {
+          if (block.kind === kind) {
+            return { kind, id: block.id, action: "unchanged", message: `这段已经是${label}块了` };
+          }
+          /* ② 选区在某个块的内容里 → 把那个块改成目标种类。 */
+          const id = allocateId();
+          const open = inlineBlockMarker(kind, id);
+          box.input.value = `${value.slice(0, block.start)}${open}${value.slice(block.content_start)}`;
+          /* 派发 input 事件：行数据（prompt_rows）与落盘都跟着走。 */
+          box.input.dispatchEvent(new Event("input", { bubbles: true }));
+          box.input.focus({ preventScroll: true });
+          box.input.setSelectionRange(selStart, selStart);
+          return {
+            kind,
+            id,
+            previousId: block.id,
+            action: "converted",
+            message: `已把这段改成${label}块`,
+          };
+        }
+      }
+      return { kind, id: null, action: "blocked", message: "选区跨到块里了，不能再套块" };
+    }
+    /* ③ 没有选区 → 光标处插一个空块。 */
+    const id = allocateId();
+    const open = inlineBlockMarker(kind, id);
+    const close = inlineBlockEndMarker();
     /* 光标在别的块**里面** → 新块插到那个块**后面**。
        块不能套块：套了以后内层的闭定界符会被外层当成自己的，
        内层块的参数也就没人认了（新块直接落在外块尾巴上）。 */
     let at = box.input.selectionStart ?? box.input.value.length;
-    const inside = scanInlineBlocks(box.input.value).find(
-      (block) => at > block.start && at < block.end,
-    );
+    const inside = blocks.find((block) => at > block.start && at < block.end);
     if (inside) at = inside.end;
     /* 中间放一个可见占位符：新插入的块一眼看得见，也能点进去直接打字。 */
     const caret = box.insertAtCaret(open + INLINE_BLOCK_PLACEHOLDER + close, open.length, at);
     box.input.focus({ preventScroll: true });
     box.input.setSelectionRange(caret, caret);
-    return { kind, id: blockId };
+    return { kind, id, action: "inserted", message: `已插入一个空${label}块` };
   };
 
   renderRows();

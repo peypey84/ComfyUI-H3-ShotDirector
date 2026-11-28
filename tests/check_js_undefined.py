@@ -153,6 +153,9 @@ RE_FUNC = re.compile(r"\b(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)")
 RE_CLASS = re.compile(r"\bclass\s+([A-Za-z_$][\w$]*)")
 RE_DECL = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)")
 RE_CATCH = re.compile(r"\bcatch\s*\(\s*([A-Za-z_$][\w$]*)")
+#: 解构形参：``{ a = 1, b = null } = {}`` —— 里面的名字同样是绑定。
+#: （RE_PARAMS 抓不到它们：默认值里有箭头函数时外层括号不匹配。）
+RE_OBJ_DESTRUCT = re.compile(r"\{([^{}]*)\}\s*=\s*\{\s*\}")
 RE_PARAMS = re.compile(r"\(([^()]*)\)", re.S)
 RE_IDENT = re.compile(r"[A-Za-z_$][\w$]*")
 RE_CALL = re.compile(r"([A-Za-z_$][\w$]*)\s*\(")
@@ -174,6 +177,17 @@ def _bound_names(source: str) -> set[str]:
         for match in pattern.finditer(source):
             names.add(match.group(1))
     for match in RE_PARAMS.finditer(source):
+        for piece in match.group(1).split(","):
+            piece = piece.strip()
+            if not piece:
+                continue
+            piece = piece.split("=")[0].strip()
+            piece = piece.split(":")[0].strip()
+            if piece.startswith("..."):
+                piece = piece[3:].strip()
+            if RE_IDENT.fullmatch(piece or ""):
+                names.add(piece)
+    for match in RE_OBJ_DESTRUCT.finditer(source):
         for piece in match.group(1).split(","):
             piece = piece.strip()
             if not piece:

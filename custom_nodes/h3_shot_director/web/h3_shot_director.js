@@ -39,6 +39,7 @@ import {
   RESOLUTIONS,
   SCHEDULERS,
   SEGMENT_CONTEXT_MODE,
+  INLINE_BLOCK_LABELS,
   INDEPENDENT_CONTINUITY_MODE,
   MULTI_REF_CONTINUITY_MODE,
   FIRST_FRAME_CONTINUITY_MODE,
@@ -180,7 +181,10 @@ const REF_HINTS = {
   startSlot: "选择/上传首帧（可选；都不传=文生视频；可只传尾帧）",
   endSlot: "选择/上传尾帧（可选；可只传尾帧）；可拖到其它图位",
   commonPrompt: "公共提示词（拼在每一组提示词前面，例如画风、角色、镜头语言）",
-  shotPrompt: "描述要生成的内容（含画面、运镜、音频；MiniMax H3 无反向提示词）",
+  shotPrompt:
+    "描述要生成的内容（含画面、运镜、音频；MiniMax H3 无反向提示词）。" +
+    "台词块／画面文字块：光标在块里时按 Esc 退出块输入（→ ← 在块边界也能一次跳出）；" +
+    "选中正文点「＋台词」／「＋画面文字」，选中的文字就直接变成块。",
 };
 
 /**
@@ -332,6 +336,10 @@ function injectDeskStyles() {
     .h3sd-popover .h3sd-drawer-grid{padding:0}
     .h3sd-popover-foot{display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #24333d}
     .h3sd-block-tools{margin:-2px 0 8px}
+    /* 块提示行：光标在块里时提示「Esc 退出块输入」，操作完闪一下结果。 */
+    .h3sd-block-hint{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--h3sd-muted);font-size:11px;line-height:1.4}
+    .h3sd-block-hint.on{color:var(--h3sd-cyan)}
+    .h3sd-block-hint.flash{color:#ffd27a}
     /* @素材菜单：挂到 body 上用 fixed 定位，所以自带字体与盒模型。 */
     .h3sd-mentions{position:fixed;z-index:1000030;display:grid;max-height:230px;overflow:auto;border:1px solid #426173;border-radius:8px;background:#111c24;box-shadow:0 14px 40px #000a;color:var(--h3sd-bone);font:13px/1.45 "Microsoft YaHei UI","Segoe UI",sans-serif}
     .h3sd-mentions[hidden]{display:none}
@@ -2929,6 +2937,8 @@ function openWorkbench(node, state, refreshEntry) {
     const inlineBlocks = Array.isArray(current.inline_blocks)
       ? current.inline_blocks
       : (current.inline_blocks = []);
+    /** 块的参数浮层现在开着没有：开浮层会让输入框瞬时失焦，这时不能把提示清掉。 */
+    let blockPanelOpen = false;
     /** 取块的参数；没有就建一份默认值（绝不报错）。 */
     const blockParams = (id, kind) => {
       let item = inlineBlocks.find((entry) => String(entry?.id ?? "") === String(id));
@@ -2954,14 +2964,27 @@ function openWorkbench(node, state, refreshEntry) {
       }
       return item;
     };
-    /** 下一个没被用过的块 id：d1、d2……／v1、v2…… */
-    const nextBlockId = (kind) => {
-      const prefix = kind === "visible_text" ? "v" : "d";
-      let index = 1;
-      while (inlineBlocks.some((entry) => String(entry?.id ?? "") === prefix + index)) {
-        index += 1;
+    /**
+     * 块的种类变了（台词 ⇄ 画面文字）：参数条目跟着换 id。
+     *
+     * 参数按块 id 绑定：id 换了，条目就得搬过去，否则改好的说话人、
+     * 音色来源全丢。通用的字段（起止秒、上下文）搬过去，种类专属的字段
+     * 用新种类的默认值。
+     */
+    const convertBlockParams = (previousId, nextId, kind) => {
+      const at = inlineBlocks.findIndex(
+        (entry) => String(entry?.id ?? "") === String(previousId),
+      );
+      const old = at >= 0 ? inlineBlocks[at] : null;
+      if (at >= 0) inlineBlocks.splice(at, 1);
+      const fresh = blockParams(nextId, kind);
+      fresh.kind = kind;
+      if (old) {
+        ["start", "end", "context"].forEach((key) => {
+          if (old[key] !== undefined && old[key] !== null) fresh[key] = old[key];
+        });
       }
-      return prefix + index;
+      return fresh;
     };
     /** 音色来源的候选：本镜的各路参考声音（官方 §2.4 的 <Audio N>）。 */
     const timbreCandidates = () => {
@@ -2984,6 +3007,7 @@ function openWorkbench(node, state, refreshEntry) {
      * 浮层挂在编辑器里：重画编辑器时它跟着被清掉，不会变成没人管的孤儿浮层。
      */
     const openBlockPanel = (block, detail) => {
+      blockPanelOpen = true;
       const params = blockParams(block.id, block.kind);
       const panel = el("div", "h3sd-popover");
       const grid = el("div", "h3sd-drawer-grid");
@@ -3127,8 +3151,23 @@ function openWorkbench(node, state, refreshEntry) {
         close();
         save();
       };
+      /** 退出这个块：光标跳到块外（闭定界符之后），正文一个字不动。 */
+      const exitBlock = () => {
+        const input = detail?.input;
+        if (input) {
+          const hit = scanInlineBlocks(input.value).find(
+            (item) => String(item?.id ?? "") === String(block.id ?? ""),
+          );
+          if (hit) {
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(hit.end, hit.end);
+          }
+        }
+        close();
+      };
       const foot = el("div", "h3sd-popover-foot");
       foot.append(
+        button("h3sd-mini", "退出这个块", () => exitBlock()),
         button("h3sd-mini danger", "删除这个块", () => removeBlock()),
         button("h3sd-mini", "完成", () => close()),
         el("span", "h3sd-audio-note", "正文里的定界符是内部标记：复制出去会自动去掉。"),
@@ -3150,9 +3189,13 @@ function openWorkbench(node, state, refreshEntry) {
         if (!panel.contains(event.target)) close();
       };
       const onKey = (event) => {
-        if (event.key === "Escape") close();
+        if (event.key !== "Escape") return;
+        /* Esc 先关浮层：别顺手把光标也挪出块了（再按一次 Esc 才退出块输入）。 */
+        event.stopPropagation();
+        close();
       };
       const close = () => {
+        blockPanelOpen = false;
         document.removeEventListener("mousedown", onOutside, true);
         document.removeEventListener("keydown", onKey, true);
         window.removeEventListener("resize", place);
@@ -3164,6 +3207,34 @@ function openWorkbench(node, state, refreshEntry) {
       document.addEventListener("keydown", onKey, true);
       window.addEventListener("resize", place);
       renderNotice();
+    };
+    /** 提示行里块的叫法（按钮上写的是「＋台词」「＋画面文字」）。 */
+    const BLOCK_HINT_LABELS = { dialogue: "台词块", visible_text: "画面文字块" };
+    /**
+     * 块提示行：
+     *   · 平时（光标在块里）显示「当前在台词块内 · Esc 退出块输入」；
+     *   · 操作完闪一下结果（「已把选中的文字变成台词块」）。
+     */
+    const blockHint = el("span", "h3sd-block-hint");
+    let blockHintText = "";
+    let blockHintFlash = "";
+    let blockHintTimer = null;
+    const renderBlockHint = () => {
+      const text = blockHintFlash || blockHintText;
+      blockHint.textContent = text;
+      blockHint.classList.toggle("on", Boolean(text));
+      blockHint.classList.toggle("flash", Boolean(blockHintFlash));
+    };
+    /** 闪一下操作结果（几秒后回到常态提示）。 */
+    const flashBlockHint = (text) => {
+      blockHintFlash = text || "";
+      if (blockHintTimer) clearTimeout(blockHintTimer);
+      blockHintTimer = setTimeout(() => {
+        blockHintTimer = null;
+        blockHintFlash = "";
+        renderBlockHint();
+      }, 4000);
+      renderBlockHint();
     };
     const shotBox = promptRowBox({
       rows: current.prompt_rows,
@@ -3179,24 +3250,45 @@ function openWorkbench(node, state, refreshEntry) {
       },
       onCommit: save,
       onBlockClick: (block, detail) => openBlockPanel(block, detail),
+      /* 光标进出块：提示行告诉用户「怎么退出块输入」。 */
+      onActiveBlock: (block) => {
+        /* 浮层打开会让输入框瞬时失焦：这时别把提示清掉（提示要留着教用户怎么退出）。 */
+        if (!block && blockPanelOpen) return;
+        blockHintText = block
+          ? `当前在${BLOCK_HINT_LABELS[block.kind] ?? "块"}内 · Esc 退出块输入`
+          : "";
+        renderBlockHint();
+      },
+      /* 参数表里已占用的 id：新块不能重号（参数按 id 绑定）。 */
+      reservedBlockIds: () => inlineBlocks.map((entry) => String(entry?.id ?? "")),
     });
     editor.append(shotBox.wrap);
     // 插入块：插进当前聚焦的那一行（没聚焦就插最后一行），光标落在定界符之间。
     const blockTools = el("div", "h3sd-prompt-row-actions h3sd-block-tools");
-    blockTools.append(
-      button("h3sd-mini", "＋台词", () => {
-        const id = nextBlockId("dialogue");
-        shotBox.insertBlock("dialogue", id);
-        blockParams(id, "dialogue");
-        save();
-      }),
-      button("h3sd-mini", "＋画面文字", () => {
-        const id = nextBlockId("visible_text");
-        shotBox.insertBlock("visible_text", id);
-        blockParams(id, "visible_text");
-        save();
-      }),
-    );
+    /**
+     * 插入块的统一入口：台词／画面文字两个按钮共用同一套逻辑。
+     *
+     *  · 有选区 → 把选中的文字变成块（选区在已有块里就改那个块的种类）；
+     *  · 没选区 → 在光标处插一个空块。
+     */
+    const addBlock = (kind) => {
+      const result = shotBox.insertBlock(kind);
+      if (!result) return;
+      if (result.action === "converted") {
+        convertBlockParams(result.previousId, result.id, kind);
+      } else if (result.id) {
+        blockParams(result.id, kind);
+      }
+      save();
+      flashBlockHint(result.message || "");
+    };
+    const dialogueButton = button("h3sd-mini", "＋台词", () => addBlock("dialogue"));
+    dialogueButton.title =
+      "有选区：把选中的文字变成台词块；没选区：在光标处插一个空台词块";
+    const textButton = button("h3sd-mini", "＋画面文字", () => addBlock("visible_text"));
+    textButton.title =
+      "有选区：把选中的文字变成画面文字块；没选区：在光标处插一个空画面文字块";
+    blockTools.append(dialogueButton, textButton, blockHint);
     shotHead.append(blockTools);
     // 提示词拼接预览：放到编辑器最下方（用户反馈第 2 条）。
     // 最终提示词：默认**收起**。要看了再点开，省得每次编辑都占半屏。
