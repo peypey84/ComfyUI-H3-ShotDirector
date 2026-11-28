@@ -280,10 +280,29 @@ def enrich_dialogue(
 #: 内联块的定界符。**用户看不见**：镜像层把定界符渲染成透明（但占宽），
 #: 于是框内只看到「你终于来了。」这样一块带底色的正文。
 #:
-#: 文本形态：«台词:d1»你终于来了。«/台词» / «文字:v1»营业中«/文字»。
-#: 块 id 藏在定界符里 → 参数绑定稳定（增删别的块不会串位）。
+#: 定界符是**零宽**的：四个零宽字符（ZWSP / WJ / ZWNJ / ZWNBSP）拼出来，
+#: 一个像素都不占宽。
+#:
+#: 为什么不用 «台词:d1» 这种可见写法：可见写法**占宽** —— 块的前后会
+#: 留下一段黑空白（用户实测截图）。零宽写法块与正文严丝合缝。
+#:
+#: 编码：每个定界符 5 个字符 —— 头一个是固定魔数（WJ），后四个是载荷
+#: （每个字符 2 bit，大端）。载荷值 0＝闭定界符；1..127＝台词块开定界符
+#: （序号＝载荷值）；128..255＝画面文字块开定界符（序号＝载荷值-128）。
+#: 块序号藏在定界符里 → 参数绑定稳定（增删别的块不会串位）。
 BLOCK_KIND_LABELS: dict[str, str] = {"dialogue": "台词", "visible_text": "文字"}
 BLOCK_LABELS: dict[str, str] = {"台词": "dialogue", "文字": "visible_text"}
+
+#: 定界符用的四个零宽字符（每个 2 bit）。
+BLOCK_ALPHABET: tuple[str, ...] = ("\u200b", "\u2060", "\u200c", "\ufeff")
+#: 定界符的魔数：每个定界符的第一个字符必须是它（正文里的普通字符不会被误认）。
+BLOCK_MAGIC = "\u2060"
+#: 一个定界符的字符数（魔数 1 + 载荷 4）。
+BLOCK_MARKER_LEN = 5
+#: 空块的可见占位符：块里还没写内容时，框内显示这个方块 ——
+#: 用户一眼看得见「这里有个块」，也能点进去直接打字。
+#: 编译时会被剥掉（剥完是空的 → 这个块不产出官方句）。
+BLOCK_PLACEHOLDER = "□"
 
 #: 占位符（Unicode 私有区）：块区域在送进内核前先换成占位符，
 #: 内核编译出官方句后再就地换回去。私有区字符绝不会混进最终正文。
@@ -292,21 +311,107 @@ PLACEHOLDER_END = "\ue001"
 
 _RE_BLOCK_OPEN = re.compile(r"«(台词|文字):([A-Za-z0-9_]+)»")
 _RE_BLOCK_CLOSE = re.compile(r"«/(台词|文字)»")
+_RE_OLD_ID = re.compile(r"^[dv]\d+$")
 _RE_PLACEHOLDER = re.compile(f"{PLACEHOLDER_START}.*?{PLACEHOLDER_END}")
+
+
+def _encode_marker(value: int) -> str:
+    """把载荷值编成 5 个零宽字符。"""
+
+    number = int(value) & 0xFF
+    out = [BLOCK_MAGIC]
+    for shift in (6, 4, 2, 0):
+        out.append(BLOCK_ALPHABET[(number >> shift) & 0x03])
+    return "".join(out)
+
+
+def _decode_marker(text: str, index: int) -> int | None:
+    """读 index 处的定界符载荷；那里不是定界符就返回 None。"""
+
+    if text[index : index + 1] != BLOCK_MAGIC:
+        return None
+    if index + BLOCK_MARKER_LEN > len(text):
+        return None
+    value = 0
+    for offset in range(1, BLOCK_MARKER_LEN):
+        symbol = text[index + offset]
+        if symbol not in BLOCK_ALPHABET:
+            return None
+        value = (value << 2) | BLOCK_ALPHABET.index(symbol)
+    return value
+
+
+def block_index(block_id: str) -> int:
+    """块 id 里的序号（d12 → 12）；认不出来就当 1。"""
+
+    digits = "".join(ch for ch in str(block_id or "") if ch.isdigit())
+    try:
+        number = int(digits)
+    except ValueError:
+        number = 1
+    return max(1, min(127, number))
+
+
+def block_id_from_index(kind: str, index: int) -> str:
+    """序号 → 块 id（跟前端 nextBlockId 同一套命名）。"""
+
+    prefix = "v" if str(kind or "") == "visible_text" else "d"
+    return f"{prefix}{int(index)}"
 
 
 def block_marker(kind: str, block_id: str) -> str:
     """块的开定界符文本（前端插入时用同一份规则拼）。"""
 
-    label = BLOCK_KIND_LABELS.get(str(kind or ""), "台词")
-    return f"«{label}:{block_id}»"
+    base = 128 if str(kind or "") == "visible_text" else 0
+    return _encode_marker(base + block_index(block_id))
 
 
-def block_end_marker(kind: str) -> str:
-    """块的闭定界符文本。"""
+def block_end_marker(kind: str = "") -> str:
+    """块的闭定界符文本（闭定界符不区分种类）。"""
 
-    label = BLOCK_KIND_LABELS.get(str(kind or ""), "台词")
-    return f"«/{label}»"
+    return _encode_marker(0)
+
+
+def migrate_inline_markers(text: str) -> str:
+    """把旧式可见定界符换成零宽定界符，并给空块补上可见占位符。
+
+    旧写法 «台词:d1» 占宽（框内留黑空白），新写法一个像素都不占。
+    id 不是 dN/vN 的块**原样保留**：它的参数按原 id 绑定，换编号会串位。
+    空块补上占位符：空块也要看得见、点得到（否则用户找不到块）。
+    """
+
+    source = str(text or "")
+    blocks = scan_inline_blocks(source)
+    if not blocks:
+        return source
+    pieces: list[str] = []
+    cursor = 0
+    for block in blocks:
+        pieces.append(source[cursor : block["start"]])
+        cursor = int(block["end"])
+        start = int(block["start"])
+        content_start = int(block["content_start"])
+        content_end = int(block["content_end"])
+        content = source[content_start:content_end]
+        block_id = str(block.get("id") or "")
+        old_format = source[start : start + 1] == "«"
+        if old_format and not _RE_OLD_ID.match(block_id):
+            # id 不是 dN/vN：原样保留（它的参数按原 id 绑定，换编号会串位）。
+            pieces.append(source[start:content_start])
+            pieces.append(content or BLOCK_PLACEHOLDER)
+            pieces.append(source[content_end:int(block["end"])])
+            continue
+        kind = str(block.get("kind") or "dialogue")
+        if old_format:
+            pieces.append(block_marker(kind, block_id))
+            pieces.append(content or BLOCK_PLACEHOLDER)
+            pieces.append(block_end_marker(kind))
+        else:
+            pieces.append(source[start:content_start])
+            pieces.append(content or BLOCK_PLACEHOLDER)
+            pieces.append(source[content_end:int(block["end"])])
+    pieces.append(source[cursor:])
+    return "".join(pieces)
 
 
 def placeholder_for(index: int) -> str:
@@ -328,10 +433,11 @@ def strip_placeholders(text: str) -> str:
 def scan_inline_blocks(text: str) -> list[dict[str, Any]]:
     """扫描正文里的内联块区间。
 
-    规则与前端 web/h3sd_common.js 的 inlineBlocks **完全一致**：
+    规则与前端 web/h3sd_common.js 的 scanInlineBlocks **完全一致**：
 
-    * 开定界符 «台词:d1» / «文字:v1»；
-    * 闭定界符必须是**同一种** «/台词» / «/文字»；
+    * 零宽定界符（新写法）：开定界符载荷 1..127＝台词块、128..255＝画面文字块，
+      载荷 0＝闭定界符（闭定界符不区分种类）；
+    * 旧式可见定界符 «台词:d1» / «文字:v1» 也认（老项目零改动）；
     * 定界符不成对 → 这段**退回纯文本**（不当作块），不报错。
 
     返回 [{kind, id, start, end, content_start, content_end, content}]：
@@ -342,32 +448,72 @@ def scan_inline_blocks(text: str) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     cursor = 0
     while cursor < len(source):
-        opened = _RE_BLOCK_OPEN.search(source, cursor)
-        if not opened:
-            break
-        label = opened.group(1)
-        # 闭定界符必须同种：找第一个 «/<label>»。
-        close = None
-        for candidate in _RE_BLOCK_CLOSE.finditer(source, opened.end()):
-            if candidate.group(1) == label:
-                close = candidate
-                break
-        if close is None:
-            # 不成对：跳过这个开定界符，继续找后面的块。
-            cursor = opened.end()
+        value = _decode_marker(source, cursor)
+        if value is not None:
+            if value == 0:
+                # 孤立的闭定界符：跳过（后面还有块）。
+                cursor += BLOCK_MARKER_LEN
+                continue
+            # 开定界符：往后找下一个闭定界符（载荷 0）。
+            close_at = -1
+            scan = cursor + BLOCK_MARKER_LEN
+            while scan < len(source):
+                found = _decode_marker(source, scan)
+                if found is None:
+                    scan += 1
+                    continue
+                if found == 0:
+                    close_at = scan
+                    break
+                # 另一个开定界符：不是本块的闭定界符，继续往后找。
+                scan += BLOCK_MARKER_LEN
+            if close_at < 0:
+                # 不成对：退回纯文本。
+                cursor += BLOCK_MARKER_LEN
+                continue
+            kind = "visible_text" if value >= 128 else "dialogue"
+            index = value - 128 if value >= 128 else value
+            content_start = cursor + BLOCK_MARKER_LEN
+            blocks.append(
+                {
+                    "kind": kind,
+                    "id": block_id_from_index(kind, index),
+                    "start": cursor,
+                    "end": close_at + BLOCK_MARKER_LEN,
+                    "content_start": content_start,
+                    "content_end": close_at,
+                    "content": source[content_start:close_at],
+                }
+            )
+            cursor = close_at + BLOCK_MARKER_LEN
             continue
-        blocks.append(
-            {
-                "kind": BLOCK_LABELS.get(label, "dialogue"),
-                "id": opened.group(2),
-                "start": opened.start(),
-                "end": close.end(),
-                "content_start": opened.end(),
-                "content_end": close.start(),
-                "content": source[opened.end() : close.start()],
-            }
-        )
-        cursor = close.end()
+        opened = _RE_BLOCK_OPEN.match(source, cursor)
+        if opened:
+            label = opened.group(1)
+            # 闭定界符必须同种：找第一个 «/<label>»。
+            close = None
+            for candidate in _RE_BLOCK_CLOSE.finditer(source, opened.end()):
+                if candidate.group(1) == label:
+                    close = candidate
+                    break
+            if close is None:
+                # 不成对：跳过这个开定界符，继续找后面的块。
+                cursor = opened.end()
+                continue
+            blocks.append(
+                {
+                    "kind": BLOCK_LABELS.get(label, "dialogue"),
+                    "id": opened.group(2),
+                    "start": opened.start(),
+                    "end": close.end(),
+                    "content_start": opened.end(),
+                    "content_end": close.start(),
+                    "content": source[opened.end() : close.start()],
+                }
+            )
+            cursor = close.end()
+            continue
+        cursor += 1
     return blocks
 
 
@@ -433,7 +579,8 @@ def compile_inline_blocks(
             params = _block_params(blocks_params, str(block.get("id") or ""))
             marker = placeholder_for(marker_index)
             marker_index += 1
-            content = str(block.get("content") or "").strip()
+            # 空块里的可见占位符要剥掉（剥完是空的 → 这个块不产出官方句）。
+            content = str(block.get("content") or "").replace(BLOCK_PLACEHOLDER, "").strip()
             kind = str(block.get("kind") or "dialogue")
             if not content:
                 # 空块：占位符留着，内核会替换成空串（并给一条非阻断告警）。
@@ -511,8 +658,14 @@ def merge_dialogue_blocks(
     return merged
 
 __all__ = [
+    "BLOCK_ALPHABET",
     "BLOCK_KIND_LABELS",
+    "BLOCK_MAGIC",
+    "BLOCK_MARKER_LEN",
+    "BLOCK_PLACEHOLDER",
     "block_end_marker",
+    "block_id_from_index",
+    "block_index",
     "block_marker",
     "compile_inline_blocks",
     "dialogue_context",
@@ -521,6 +674,7 @@ __all__ = [
     "speaker_context_for_shot",
     "speaker_identity_key",
     "merge_dialogue_blocks",
+    "migrate_inline_markers",
     "placeholder_for",
     "scan_inline_blocks",
     "speaker_label",

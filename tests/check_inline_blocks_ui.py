@@ -28,6 +28,19 @@ import threading
 import time
 from pathlib import Path
 
+EXT_DIR = Path(__file__).resolve().parent.parent / "custom_nodes" / "h3_shot_director"
+sys.path.insert(0, str(EXT_DIR))
+
+import control_desk_dialogue as dlg  # noqa: E402
+
+#: 期望的定界符（后端口径）：页面里算出来的必须与它逐字一致。
+EXPECTED_OPEN = dlg.block_marker("dialogue", "d1")
+EXPECTED_CLOSE = dlg.block_end_marker("dialogue")
+EXPECTED_OPEN_TEXT = dlg.block_marker("visible_text", "v1")
+EXPECTED_PLACEHOLDER = dlg.BLOCK_PLACEHOLDER
+LEAD = "主角说："
+TEXT = "你终于来了。"
+
 
 #: 已安装的 ComfyUI 根目录（与 check_dom_panel.py 同源）。
 COMFY_CANDIDATES = (
@@ -49,8 +62,11 @@ const out = document.getElementById("out");
 try {
   const BASE = "/custom_nodes/h3_shot_director/web/";
   const common = await import(BASE + "h3sd_common.js");
-  const OPEN = "\u00ab\u53f0\u8bcd:d1\u00bb";
-  const CLOSE = "\u00ab/\u53f0\u8bcd\u00bb";
+  const M = __MARKERS__;
+  const OPEN = common.inlineBlockMarker("dialogue", "d1");
+  const CLOSE = common.inlineBlockEndMarker();
+  const OPEN_TEXT = common.inlineBlockMarker("visible_text", "v1");
+  const PH = common.INLINE_BLOCK_PLACEHOLDER;
   const TEXT = "\u4f60\u7ec8\u4e8e\u6765\u4e86\u3002";
   const LEAD = "\u4e3b\u89d2\u8bf4\uff1a";
   const full = LEAD + OPEN + TEXT + CLOSE;
@@ -68,6 +84,19 @@ try {
   const chips = [...overlay.querySelectorAll(".h3sd-block-chip")];
   const delims = [...overlay.querySelectorAll(".h3sd-block-delim")];
 
+  // 0) 定界符零宽：块紧贴引导语，中间不留空白（用户实测截图那处）。
+  const cs = getComputedStyle(box.input);
+  const contentLeft = box.input.getBoundingClientRect().left
+    + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft);
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre;font:" + cs.font + ";";
+  probe.textContent = LEAD;
+  document.body.appendChild(probe);
+  const leadWidth = probe.getBoundingClientRect().width;
+  probe.remove();
+  const chipLeft = chips[0].getBoundingClientRect().left;
+  const gap = chipLeft - contentLeft - leadWidth;
+
   // 1) 点块：光标落在块的内容里 → onBlockClick 命中。
   const caret = full.indexOf(TEXT) + 2;
   box.input.focus();
@@ -82,7 +111,7 @@ try {
   box.input.setSelectionRange(0, full.length);
   box.input.dispatchEvent(copyEvent);
 
-  // 3) 插入：定界符插进最后一行，光标落在两个定界符之间。
+  // 3) 插入：定界符插进最后一行，光标落在两个定界符之间；空块要看得见。
   const rbox = common.promptRowBox({
     rows: [{ start: 0, end: 5, text: "" }],
     duration: 5,
@@ -93,13 +122,27 @@ try {
   const rowInput = rbox.wrap.querySelector("textarea");
   const rowValue = rowInput.value;
   const rowCaret = rowInput.selectionStart;
+  const rowChip = rbox.wrap.querySelector(".h3sd-block-chip");
+  const rowChipWidth = rowChip ? rowChip.getBoundingClientRect().width : 0;
+  const rowChipText = rowChip ? rowChip.textContent : "";
 
-  // 4) 扫描规则：不成对 → 退回纯文本。
+  // 4) 扫描规则：不成对 → 退回纯文本；旧格式照样认。
   const unpaired = common.scanInlineBlocks(OPEN + TEXT);
   const blocks = common.scanInlineBlocks(full);
-  const visible = common.scanInlineBlocks("\u00ab\u6587\u5b57:v1\u00bb\u8425\u4e1a\u4e2d\u00ab/\u6587\u5b57\u00bb");
+  const visible = common.scanInlineBlocks(OPEN_TEXT + "\u8425\u4e1a\u4e2d" + CLOSE);
+  const legacy = common.scanInlineBlocks("\u00ab\u53f0\u8bcd:d1\u00bb\u4f60\u597d\u00ab/\u53f0\u8bcd\u00bb");
+
+  // 5) 占位符：用户在占位符旁边打字 → 占位符自动消失；空块 → 占位符补回。
+  const withPh = LEAD + OPEN + PH + CLOSE;
+  const typed = common.normaliseInlineContent(
+    LEAD + OPEN + PH + "\u4f60\u597d" + CLOSE,
+    LEAD.length + OPEN.length + PH.length + 2,
+    withPh
+  );
+  const refilled = common.normaliseInlineContent(LEAD + OPEN + CLOSE, 0, withPh);
 
   out.textContent = JSON.stringify({
+    markerMatchesBackend: OPEN === M.open && CLOSE === M.close && OPEN_TEXT === M.openText,
     sameChars: overlay.textContent === full,
     overlayLen: overlay.textContent.length,
     valueLen: full.length,
@@ -107,12 +150,14 @@ try {
     chipText: chips.map((item) => item.textContent),
     chipClass: chips.map((item) => item.className),
     delimCount: delims.length,
-    delimText: delims.map((item) => item.textContent),
+    gap: Math.round(gap * 100) / 100,
     clicked,
     copied: store["text/plain"] ?? null,
     rowValue,
     rowCaret,
     rowCaretInside: rowCaret === OPEN.length,
+    rowChipWidth: Math.round(rowChipWidth * 100) / 100,
+    rowChipText,
     unpairedCount: unpaired.length,
     blockCount: blocks.length,
     blockKind: blocks[0] ? blocks[0].kind : null,
@@ -120,7 +165,12 @@ try {
     blockContent: blocks[0] ? blocks[0].content : null,
     visibleCount: visible.length,
     visibleKind: visible[0] ? visible[0].kind : null,
+    legacyCount: legacy.length,
+    legacyId: legacy[0] ? legacy[0].id : null,
     stripped: common.stripInlineBlockMarkers(full),
+    typedValue: typed.value,
+    typedCaret: typed.caret,
+    refilledValue: refilled.value,
   });
 } catch (e) {
   out.textContent = "ERR " + ((e && e.stack) || e);
@@ -162,7 +212,15 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path.startswith("/__test"):
-            body = TEST_PAGE.encode("utf-8")
+            markers = json.dumps(
+                {
+                    "open": EXPECTED_OPEN,
+                    "close": EXPECTED_CLOSE,
+                    "openText": EXPECTED_OPEN_TEXT,
+                    "placeholder": EXPECTED_PLACEHOLDER,
+                }
+            )
+            body = TEST_PAGE.replace("__MARKERS__", markers).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -227,35 +285,58 @@ def main() -> int:
     result = run()
     if not result:
         return 0
+    assert result["markerMatchesBackend"], (
+        "前后端定界符编码不一致：页面算出来的与后端不是同一串字符"
+    )
     assert result["sameChars"], (
         "镜像层与输入框的字符不一致（光标会错位）：%s vs %s"
         % (result["overlayLen"], result["valueLen"])
     )
     assert result["chipCount"] == 1, "内联块没有渲染成 chip：%s" % json.dumps(result, ensure_ascii=False)
-    assert result["chipText"] == ["你终于来了。"], "chip 里显示的不是台词原文：%s" % result["chipText"]
+    assert result["chipText"] == [TEXT], "chip 里显示的不是台词原文：%s" % result["chipText"]
     assert "h3sd-block-dialogue" in (result["chipClass"] or [""])[0], "chip 的类名不对：%s" % result["chipClass"]
-    assert result["delimCount"] == 2, "定界符应该两段（开＋闭）：%s" % result["delimText"]
+    assert result["delimCount"] == 2, "定界符应该两段（开＋闭）"
+    assert abs(result["gap"]) <= 1.0, (
+        "块前面留了空白（定界符占宽）：%.2f px" % result["gap"]
+    )
     assert result["clicked"], "点块没有命中（onBlockClick 没触发）"
     assert result["clicked"]["id"] == "d1", "命中的块 id 不对：%s" % result["clicked"]
     assert result["clicked"]["kind"] == "dialogue", "命中的块类型不对：%s" % result["clicked"]
-    assert result["clicked"]["content"] == "你终于来了。", "命中的块内容不对：%s" % result["clicked"]
-    assert result["copied"] == "主角说：你终于来了。", (
+    assert result["clicked"]["content"] == TEXT, "命中的块内容不对：%s" % result["clicked"]
+    assert result["copied"] == LEAD + TEXT, (
         "复制没有剥掉定界符：%r" % result["copied"]
     )
-    assert result["rowValue"].startswith("«台词:d1»"), (
+    assert result["rowValue"].startswith(EXPECTED_OPEN), (
         "插入的定界符不对：%r" % result["rowValue"]
     )
     assert result["rowCaretInside"], "插入后光标没落在两个定界符之间：%s" % result["rowCaret"]
+    assert result["rowChipWidth"] > 0, "空块看不见（chip 没有宽度）：%s" % result["rowChipWidth"]
+    assert result["rowChipText"] == EXPECTED_PLACEHOLDER, (
+        "空块里没有占位符：%r" % result["rowChipText"]
+    )
     assert result["unpairedCount"] == 0, "不成对的定界符被当成了块：%s" % result["unpairedCount"]
     assert result["blockCount"] == 1 and result["blockKind"] == "dialogue", "扫描规则不对"
-    assert result["blockContent"] == "你终于来了。", "扫描出来的内容不对"
+    assert result["blockContent"] == TEXT, "扫描出来的内容不对"
     assert result["visibleCount"] == 1 and result["visibleKind"] == "visible_text", "画面文字块没认出来"
-    assert result["stripped"] == "主角说：你终于来了。", "剥定界符的结果不对"
+    assert result["legacyCount"] == 1 and result["legacyId"] == "d1", (
+        "旧格式定界符没认出来（老项目会受影响）：%s" % result["legacyCount"]
+    )
+    assert result["stripped"] == LEAD + TEXT, "剥定界符的结果不对"
+    assert result["typedValue"] == LEAD + EXPECTED_OPEN + "你好" + EXPECTED_CLOSE, (
+        "占位符没自动消失：%r" % result["typedValue"]
+    )
+    assert EXPECTED_PLACEHOLDER in result["refilledValue"], (
+        "空块没补回占位符：%r" % result["refilledValue"]
+    )
+    print("[OK] 前后端定界符编码逐字一致（零宽 %d 字符）" % len(EXPECTED_OPEN))
     print("[OK] 镜像层与输入框字符完全一致（%d 字，光标不错位）" % result["valueLen"])
+    print("[OK] 块前面不留空白：%.2f px" % result["gap"])
     print("[OK] 块渲染成 chip：%s（类名 %s）" % (result["chipText"][0], result["chipClass"][0]))
+    print("[OK] 空块看得见：占位符 %s，chip 宽 %.1f px" % (result["rowChipText"], result["rowChipWidth"]))
     print("[OK] 点块命中：id=%s kind=%s" % (result["clicked"]["id"], result["clicked"]["kind"]))
     print("[OK] 复制剥掉定界符：%s" % result["copied"])
     print("[OK] 插入后光标落在定界符之间")
+    print("[OK] 旧格式定界符照样认（老项目零改动）")
     return 0
 
 

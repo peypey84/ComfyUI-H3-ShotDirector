@@ -119,6 +119,7 @@ import {
   releaseMaterialSlot,
   resetDrawerStates,
   retentionVisualOptions,
+  scanInlineBlocks,
   select,
   setWidget,
   shotDurationSeconds,
@@ -319,8 +320,8 @@ function injectDeskStyles() {
     /* 素材片不能用粗体：粗体字宽和 textarea 里的原文对不上，含 @别名 的行会整行横移。
        改用下划线做强调，字宽与原文保持一致。 */
     .h3sd-highlight .valid{color:#64e9ff;background:#123f4d;border-radius:4px;text-decoration:underline;text-underline-offset:2px;text-decoration-color:#3f8497}.h3sd-highlight .valid.audio{color:var(--h3sd-audio);background:#4b321f;text-decoration-color:#8a6437}.h3sd-highlight .invalid{color:#ff8585;background:#4a2026;border-radius:4px;text-decoration:underline wavy #ff6868}
-    /* 内联块（台词块／画面文字块）：定界符透明（占宽不显形），内容整块带底色。
-       框内尽量简洁：只显示台词原文，靠底色区分，不显示任何标记。
+    /* 内联块（台词块／画面文字块）：定界符是**零宽**的（一个像素都不占），
+       内容整块带底色。框内尽量简洁：只显示台词原文，靠底色区分，不显示任何标记。
        **不能用粗体、边框、内边距** —— 任何改变字宽的写法都会让光标与可见文字错位。 */
     .h3sd-highlight .h3sd-block-delim{color:transparent}
     .h3sd-highlight .h3sd-block-chip{border-radius:4px;text-decoration:underline;text-underline-offset:2px}
@@ -3103,8 +3104,32 @@ function openWorkbench(node, state, refreshEntry) {
         );
       }
       grid.append(notice);
+      /** 删掉这个块：正文里的定界符与内容一起抹掉，参数也一并去掉。 */
+      const removeBlock = () => {
+        const input = detail?.input;
+        if (!input) {
+          close();
+          return;
+        }
+        const hit = scanInlineBlocks(input.value).find(
+          (item) => String(item?.id ?? "") === String(block.id ?? ""),
+        );
+        if (hit) {
+          input.value = input.value.slice(0, hit.start) + input.value.slice(hit.end);
+          input.setSelectionRange(hit.start, hit.start);
+          /* 派发 input 事件：行数据（prompt_rows）跟着更新。 */
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        const at = inlineBlocks.findIndex(
+          (item) => String(item?.id ?? "") === String(block.id ?? ""),
+        );
+        if (at >= 0) inlineBlocks.splice(at, 1);
+        close();
+        save();
+      };
       const foot = el("div", "h3sd-popover-foot");
       foot.append(
+        button("h3sd-mini danger", "删除这个块", () => removeBlock()),
         button("h3sd-mini", "完成", () => close()),
         el("span", "h3sd-audio-note", "正文里的定界符是内部标记：复制出去会自动去掉。"),
       );

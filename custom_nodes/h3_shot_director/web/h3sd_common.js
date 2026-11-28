@@ -2472,6 +2472,12 @@ export function mergeState(value) {
   for (const item of base.shots) {
     const duration = shotDurationSeconds(item, base.globals);
     item.prompt_rows = normalizePromptRows(item.prompt_rows, duration);
+    // 旧式可见定界符（«台词:d1»）**占宽**：框内块的前后会留一段黑空白。
+    // 迁到零宽写法，块与正文严丝合缝。
+    item.prompt_rows = item.prompt_rows.map((row) => ({
+      ...row,
+      text: migrateInlineBlockMarkers(row.text),
+    }));
     item.prompt_text = syncPromptText(item.prompt_rows);
     // 逐镜声音模式：null＝跟随全局。与全局同值也归一成 null——
     // 抽屉里没有「跟随全局」这一项，「值等于全局」就是跟随（全局改了本镜跟着变）。
@@ -2854,21 +2860,74 @@ export function mentionFragment(input) {
  */
 export const INLINE_BLOCK_LABELS = { dialogue: "台词", visible_text: "文字" };
 
-/** 开定界符：与后端 `control_desk_dialogue._RE_BLOCK_OPEN` **同一条正则**。 */
-const INLINE_BLOCK_OPEN_PATTERN = "«(台词|文字):([A-Za-z0-9_]+)»";
-/** 闭定界符：与后端 `control_desk_dialogue._RE_BLOCK_CLOSE` **同一条正则**。 */
-const INLINE_BLOCK_CLOSE_PATTERN = "«/(台词|文字)»";
+/**
+ * 内联块定界符：**零宽**编码。
+ *
+ * 为什么不用 «台词:d1» 这种可见写法：可见写法**占宽** —— 框内块的前后会
+ * 留下一段黑空白（用户实测截图）；新插入的空块更是什么也不画，看着就是
+ * 一段黑区，用户根本找不到块。零宽写法块与正文严丝合缝。
+ *
+ * 编码（与后端 `control_desk_dialogue` **逐字一致**）：
+ * 每个定界符 5 个字符 —— 头一个是固定魔数（WJ），后四个是载荷
+ * （每个字符 2 bit，大端）。载荷 0＝闭定界符；1..127＝台词块开定界符
+ * （序号＝载荷）；128..255＝画面文字块开定界符（序号＝载荷-128）。
+ */
+export const INLINE_BLOCK_ALPHABET = ["\u200b", "\u2060", "\u200c", "\ufeff"];
+const INLINE_BLOCK_MAGIC = "\u2060";
+const INLINE_BLOCK_MARKER_LEN = 5;
 
-/** 块的开定界符（用户看不见）：镜像层把它画成透明，只占宽不显形。 */
+/** 空块的可见占位符：块里还没写内容时，框内显示这个方块。 */
+export const INLINE_BLOCK_PLACEHOLDER = "□";
+
+/** 旧式可见定界符（老项目）：迁移到零宽写法时认。 */
+const INLINE_BLOCK_OLD_OPEN = /«(台词|文字):([A-Za-z0-9_]+)»/y;
+const INLINE_BLOCK_OLD_CLOSE = /«\/(台词|文字)»/g;
+const INLINE_BLOCK_OLD_ID = /^[dv]\d+$/;
+
+/** 块 id 里的序号（d12 → 12）；认不出来就当 1。 */
+const inlineBlockIndex = (id) => {
+  const digits = String(id ?? "").replace(/\D/g, "");
+  const number = Number.parseInt(digits || "1", 10);
+  return Math.max(1, Math.min(127, Number.isFinite(number) ? number : 1));
+};
+
+/** 载荷值 → 5 个零宽字符。 */
+const encodeInlineMarker = (value) => {
+  const number = Number(value) & 0xff;
+  let out = INLINE_BLOCK_MAGIC;
+  for (let shift = 6; shift >= 0; shift -= 2) {
+    out += INLINE_BLOCK_ALPHABET[(number >> shift) & 0x03];
+  }
+  return out;
+};
+
+/** 读 index 处的定界符载荷；那里不是定界符就返回 null。 */
+const decodeInlineMarker = (text, index) => {
+  if (text[index] !== INLINE_BLOCK_MAGIC) return null;
+  if (index + INLINE_BLOCK_MARKER_LEN > text.length) return null;
+  let value = 0;
+  for (let offset = 1; offset < INLINE_BLOCK_MARKER_LEN; offset += 1) {
+    const digit = INLINE_BLOCK_ALPHABET.indexOf(text[index + offset]);
+    if (digit < 0) return null;
+    value = (value << 2) | digit;
+  }
+  return value;
+};
+
+/** 块的开定界符（零宽：用户看不见，也不占宽）。 */
 export function inlineBlockMarker(kind, id) {
-  const label = INLINE_BLOCK_LABELS[kind] ?? "台词";
-  return `«${label}:${id}»`;
+  const base = kind === "visible_text" ? 128 : 0;
+  return encodeInlineMarker(base + inlineBlockIndex(id));
 }
 
-/** 块的闭定界符（用户看不见）。 */
-export function inlineBlockEndMarker(kind) {
-  const label = INLINE_BLOCK_LABELS[kind] ?? "台词";
-  return `«/${label}»`;
+/** 块的闭定界符（零宽；闭定界符不区分种类）。 */
+export function inlineBlockEndMarker() {
+  return encodeInlineMarker(0);
+}
+
+/** 序号 → 块 id（跟 nextBlockId 同一套命名）。 */
+export function inlineBlockId(kind, index) {
+  return (kind === "visible_text" ? "v" : "d") + index;
 }
 
 /**
@@ -2887,51 +2946,185 @@ export function inlineBlockEndMarker(kind) {
  */
 export function scanInlineBlocks(text) {
   const source = String(text ?? "");
-  const open = new RegExp(INLINE_BLOCK_OPEN_PATTERN, "g");
-  const close = new RegExp(INLINE_BLOCK_CLOSE_PATTERN, "g");
   const blocks = [];
   let cursor = 0;
   while (cursor < source.length) {
-    const opened = open.exec(source);
-    if (!opened) break;
-    const label = opened[1];
-    /* 闭定界符必须同种：往后找第一个同标签的。 */
-    close.lastIndex = opened.index + opened[0].length;
-    let matched = null;
-    let candidate = close.exec(source);
-    while (candidate) {
-      if (candidate[1] === label) {
-        matched = candidate;
-        break;
+    const value = decodeInlineMarker(source, cursor);
+    if (value !== null) {
+      if (value === 0) {
+        /* 孤立的闭定界符：跳过（后面还有块）。 */
+        cursor += INLINE_BLOCK_MARKER_LEN;
+        continue;
       }
-      candidate = close.exec(source);
-    }
-    if (!matched) {
-      /* 不成对：跳过这个开定界符，继续找后面的块。 */
-      cursor = opened.index + opened[0].length;
-      open.lastIndex = cursor;
+      /* 开定界符：往后找下一个闭定界符（载荷 0）。 */
+      let closeAt = -1;
+      let scan = cursor + INLINE_BLOCK_MARKER_LEN;
+      while (scan < source.length) {
+        const found = decodeInlineMarker(source, scan);
+        if (found === null) {
+          scan += 1;
+          continue;
+        }
+        if (found === 0) {
+          closeAt = scan;
+          break;
+        }
+        scan += INLINE_BLOCK_MARKER_LEN;
+      }
+      if (closeAt < 0) {
+        /* 不成对：退回纯文本。 */
+        cursor += INLINE_BLOCK_MARKER_LEN;
+        continue;
+      }
+      const kind = value >= 128 ? "visible_text" : "dialogue";
+      const index = value >= 128 ? value - 128 : value;
+      const contentStart = cursor + INLINE_BLOCK_MARKER_LEN;
+      blocks.push({
+        kind,
+        id: inlineBlockId(kind, index),
+        start: cursor,
+        end: closeAt + INLINE_BLOCK_MARKER_LEN,
+        content_start: contentStart,
+        content_end: closeAt,
+        content: source.slice(contentStart, closeAt),
+      });
+      cursor = closeAt + INLINE_BLOCK_MARKER_LEN;
       continue;
     }
-    const contentStart = opened.index + opened[0].length;
-    const contentEnd = matched.index;
-    blocks.push({
-      kind: label === "文字" ? "visible_text" : "dialogue",
-      id: opened[2],
-      start: opened.index,
-      end: matched.index + matched[0].length,
-      content_start: contentStart,
-      content_end: contentEnd,
-      content: source.slice(contentStart, contentEnd),
-    });
-    cursor = matched.index + matched[0].length;
-    open.lastIndex = cursor;
+    /* 旧式可见定界符（老项目）：照旧认。 */
+    INLINE_BLOCK_OLD_OPEN.lastIndex = cursor;
+    const opened = INLINE_BLOCK_OLD_OPEN.exec(source);
+    if (opened) {
+      const label = opened[1];
+      let matched = null;
+      INLINE_BLOCK_OLD_CLOSE.lastIndex = opened.index + opened[0].length;
+      let candidate = INLINE_BLOCK_OLD_CLOSE.exec(source);
+      while (candidate) {
+        if (candidate[1] === label) {
+          matched = candidate;
+          break;
+        }
+        candidate = INLINE_BLOCK_OLD_CLOSE.exec(source);
+      }
+      if (!matched) {
+        cursor = opened.index + opened[0].length;
+        continue;
+      }
+      const contentStart = opened.index + opened[0].length;
+      blocks.push({
+        kind: label === "文字" ? "visible_text" : "dialogue",
+        id: opened[2],
+        start: opened.index,
+        end: matched.index + matched[0].length,
+        content_start: contentStart,
+        content_end: matched.index,
+        content: source.slice(contentStart, matched.index),
+      });
+      cursor = matched.index + matched[0].length;
+      continue;
+    }
+    cursor += 1;
   }
   return blocks;
 }
 
+/**
+ * 把旧式可见定界符换成零宽定界符，并给空块补上可见占位符。
+ *
+ * 旧写法 «台词:d1» 占宽（框内留黑空白），新写法一个像素都不占。
+ * id 不是 dN/vN 的块**原样保留**：它的参数按原 id 绑定，换编号会串位。
+ * 空块补上占位符：空块也要看得见、点得到（否则用户找不到块）。
+ *
+ * @param {string} text 文本
+ * @returns {string} 迁移后的文本
+ */
+export function migrateInlineBlockMarkers(text) {
+  const source = String(text ?? "");
+  const blocks = scanInlineBlocks(source);
+  if (!blocks.length) return source;
+  const pieces = [];
+  let cursor = 0;
+  for (const block of blocks) {
+    pieces.push(source.slice(cursor, block.start));
+    cursor = block.end;
+    const content = source.slice(block.content_start, block.content_end);
+    const oldFormat = source.slice(block.start, block.start + 1) === "«";
+    if (oldFormat && !INLINE_BLOCK_OLD_ID.test(block.id)) {
+      /* id 不是 dN/vN：原样保留（它的参数按原 id 绑定，换编号会串位）。 */
+      pieces.push(
+        source.slice(block.start, block.content_start),
+        content || INLINE_BLOCK_PLACEHOLDER,
+        source.slice(block.content_end, block.end),
+      );
+      continue;
+    }
+    const open = oldFormat
+      ? inlineBlockMarker(block.kind, block.id)
+      : source.slice(block.start, block.content_start);
+    const close = oldFormat
+      ? inlineBlockEndMarker()
+      : source.slice(block.content_end, block.end);
+    pieces.push(open, content || INLINE_BLOCK_PLACEHOLDER, close);
+  }
+  pieces.push(source.slice(cursor));
+  return pieces.join("");
+}
+
+/**
+ * 输入框里的内联块整理：
+ *   · 用户在占位符旁边打字 → 占位符顺手删掉（别让「□」混进正文）；
+ *   · 块被清空 → 占位符补回去（空块也要看得见、点得到）。
+ *
+ * @param {string} value 现在的文本
+ * @param {number} caret 现在的光标位置
+ * @param {string} previous 上一次的文本（用来定位这次改动插在哪儿）
+ * @returns {{value: string, caret: number}} 整理后的文本与光标
+ */
+export function normaliseInlineContent(value, caret, previous) {
+  let text = String(value ?? "");
+  let pos = Math.max(0, Math.min(Number(caret) || 0, text.length));
+  const before = String(previous ?? "");
+  if (before && before !== text) {
+    let head = 0;
+    const max = Math.min(before.length, text.length);
+    while (head < max && before[head] === text[head]) head += 1;
+    let tail = 0;
+    while (tail < max - head && before[before.length - 1 - tail] === text[text.length - 1 - tail]) tail += 1;
+    const removed = before.length - tail - head;
+    const inserted = text.length - tail - head;
+    if (removed === 0 && inserted > 0) {
+      /* 纯插入：占位符紧挨着插入点就把它删掉。 */
+      if (before[head] === INLINE_BLOCK_PLACEHOLDER && text[head + inserted] === INLINE_BLOCK_PLACEHOLDER) {
+        text = text.slice(0, head + inserted) + text.slice(head + inserted + 1);
+      } else if (
+        head > 0 &&
+        before[head - 1] === INLINE_BLOCK_PLACEHOLDER &&
+        text[head - 1] === INLINE_BLOCK_PLACEHOLDER
+      ) {
+        text = text.slice(0, head - 1) + text.slice(head);
+        pos = Math.max(0, pos - 1);
+      }
+    }
+  }
+  /* 空块补占位符：从后往前补，偏移才不会乱。 */
+  const blocks = scanInlineBlocks(text);
+  for (let index = blocks.length - 1; index >= 0; index -= 1) {
+    const block = blocks[index];
+    if (block.content_end > block.content_start) continue;
+    const at = block.content_start;
+    text = text.slice(0, at) + INLINE_BLOCK_PLACEHOLDER + text.slice(at);
+    if (pos > at) pos += 1;
+  }
+  return { value: text, caret: pos };
+}
+
 /** 复制到剪贴板时把定界符剥掉：用户复制的是台词原文，不是内部标记。 */
 export function stripInlineBlockMarkers(text) {
-  return String(text ?? "").replace(/«[^»]*»?/g, "");
+  return String(text ?? "")
+    .replace(/[\u200b\u2060\u200c\ufeff]/g, "")
+    .replace(/«[^»]*»?/g, "")
+    .split(INLINE_BLOCK_PLACEHOLDER)
+    .join("");
 }
 
 export function renderMentionHighlight(input, overlay, mentions) {
@@ -3117,6 +3310,8 @@ export function promptBox({
   const input = el("textarea", compact ? "h3sd-prompt h3sd-prompt-global" : "h3sd-prompt");
   input.value = value ?? "";
   input.placeholder = placeholder;
+  /** 上一次的文本：判断用户这次改动插在哪儿（占位符顺手删掉要用）。 */
+  let lastValue = input.value;
   /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
      一行起步＝34px，与下拉框、输入框等高。 */
   /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
@@ -3205,6 +3400,37 @@ export function promptBox({
     input.focus({ preventScroll: true });
     input.setSelectionRange(caret, caret);
   };
+  /**
+   * 空的内联块**整块**删除。
+   *
+   * 块里的内容是普通文字，退格要一个字一个字删（不能把整块抹掉）；
+   * 但**空块**没有内容可删 —— 这时退格就是「把这个块删掉」，
+   * 否则零宽定界符留着，用户根本没法把块清出去。
+   *
+   * @returns {boolean} 这次是否真的删掉了一整块
+   */
+  const deleteEmptyInlineBlock = (event) => {
+    const blocks = scanInlineBlocks(input.value);
+    if (!blocks.length) return false;
+    const caret = input.selectionStart ?? 0;
+    const anchor = input.selectionEnd ?? caret;
+    if (anchor !== caret) return false;
+    const target = blocks.find((block) => {
+      if (block.content_end > block.content_start) return false;
+      return caret > block.start && caret <= block.end;
+    });
+    if (!target) return false;
+    event.preventDefault();
+    input.value = `${input.value.slice(0, target.start)}${input.value.slice(target.end)}`;
+    lastValue = input.value;
+    onChange?.(input.value);
+    refresh();
+    onCommit?.();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(target.start, target.start);
+    return true;
+  };
+
   /**
    * @ 引用**整块**删除。
    *
@@ -3354,6 +3580,13 @@ export function promptBox({
   };
 
   input.addEventListener("input", () => {
+    /* 内联块整理：占位符顺手删掉／空块补回占位符（空块也要看得见）。 */
+    const next = normaliseInlineContent(input.value, input.selectionStart ?? 0, lastValue);
+    if (next.value !== input.value) {
+      input.value = next.value;
+      input.setSelectionRange(next.caret, next.caret);
+    }
+    lastValue = input.value;
     onChange?.(input.value);
     refresh();
     renderMenu();
@@ -3367,13 +3600,20 @@ export function promptBox({
     const start = input.selectionStart ?? 0;
     const end = input.selectionEnd ?? start;
     const selected = input.value.slice(start, end);
-    if (!selected.includes("«") && !selected.includes("»")) return;
+    const hasMarker =
+      selected.includes("«") ||
+      selected.includes("»") ||
+      INLINE_BLOCK_ALPHABET.some((symbol) => selected.includes(symbol));
+    if (!hasMarker) return;
     clipboard.setData("text/plain", stripInlineBlockMarkers(selected));
     event.preventDefault();
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") popup.hide();
-    if (event.key === "Backspace" || event.key === "Delete") deleteMentionBlock(event);
+    if (event.key === "Backspace" || event.key === "Delete") {
+      if (deleteEmptyInlineBlock(event)) return;
+      deleteMentionBlock(event);
+    }
   });
   /* 双击整块选中：先选中，再按一次退格就整块删掉。 */
   input.addEventListener("dblclick", (event) => {
@@ -3671,7 +3911,8 @@ export function promptRowBox({
     if (!box) return null;
     const open = inlineBlockMarker(kind, blockId);
     const close = inlineBlockEndMarker(kind);
-    const caret = box.insertAtCaret(open + close, open.length);
+    /* 中间放一个可见占位符：新插入的块一眼看得见，也能点进去直接打字。 */
+    const caret = box.insertAtCaret(open + INLINE_BLOCK_PLACEHOLDER + close, open.length);
     box.input.focus({ preventScroll: true });
     box.input.setSelectionRange(caret, caret);
     return { kind, id: blockId };

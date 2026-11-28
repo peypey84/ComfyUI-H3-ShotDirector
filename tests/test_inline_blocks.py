@@ -28,10 +28,16 @@ EXT_DIR = Path(__file__).resolve().parent.parent / "custom_nodes" / "h3_shot_dir
 COMMON_JS = (EXT_DIR / "web" / "h3sd_common.js").read_text(encoding="utf-8")
 
 PEOPLE = "people_animals_objects"
+# 旧式可见定界符（老项目）：可见就占宽，框内留黑空白，现在只作兼容用。
 OPEN = "«台词:d1»"
 CLOSE = "«/台词»"
 OPEN_TEXT = "«文字:v1»"
 CLOSE_TEXT = "«/文字»"
+# 现行零宽定界符：块的前后不留任何空白。
+OPEN0 = dlg.block_marker("dialogue", "d1")
+CLOSE0 = dlg.block_end_marker("dialogue")
+OPEN_TEXT0 = dlg.block_marker("visible_text", "v1")
+CLOSE_TEXT0 = dlg.block_end_marker("visible_text")
 
 
 # --------------------------------------------------------------------------- #
@@ -471,6 +477,82 @@ def test_duplicate_block_ids_are_dropped():
 def test_frontend_uses_the_same_block_patterns_as_backend():
     """前端扫描规则必须与后端逐字一致，否则界面上是块、内核却当纯文本。"""
 
-    assert dlg._RE_BLOCK_OPEN.pattern in COMMON_JS, dlg._RE_BLOCK_OPEN.pattern
-    assert dlg._RE_BLOCK_CLOSE.pattern in COMMON_JS, dlg._RE_BLOCK_CLOSE.pattern
     assert "INLINE_BLOCK_LABELS" in COMMON_JS
+    # 旧格式（兼容用）：前端的兼容正则与后端同一份写法。
+    assert dlg._RE_BLOCK_OPEN.pattern in COMMON_JS, dlg._RE_BLOCK_OPEN.pattern
+
+
+# --------------------------------------------------------------------------- #
+# 9. 零宽定界符：块的前后不留黑空白（用户实测截图那两处）
+# --------------------------------------------------------------------------- #
+def test_block_markers_are_zero_width():
+    """定界符不能带任何可见字符 —— 可见就占宽，框内就会留下一段空白。"""
+
+    invisible = set("\u200b\u2060\u200c\ufeff")
+    for marker in (OPEN0, CLOSE0, OPEN_TEXT0, CLOSE_TEXT0):
+        assert len(marker) == dlg.BLOCK_MARKER_LEN, repr(marker)
+        assert set(marker) <= invisible, repr(marker)
+
+
+def test_new_format_block_scans_and_compiles():
+    rows = [{"start": 0.0, "end": 5.0, "text": "主角说：" + OPEN0 + "你终于来了。" + CLOSE0}]
+    out_rows, dialogue, _visible, warnings = dlg.compile_inline_blocks(rows, [_block()])
+    assert dialogue["speakers"][0]["lines"][0]["text"] == "你终于来了。"
+    assert "«" not in out_rows[0]["text"]
+    assert warnings == []
+
+
+def test_old_format_still_works():
+    """老项目的可见定界符照旧认（零改动）。"""
+
+    blocks = dlg.scan_inline_blocks("说：" + OPEN + "你好" + CLOSE)
+    assert len(blocks) == 1
+    assert blocks[0]["id"] == "d1"
+    assert blocks[0]["content"] == "你好"
+
+
+def test_migration_converts_old_markers_to_zero_width():
+    """旧定界符迁到零宽写法：内容与 id 不变。"""
+
+    old = "说：" + OPEN + "你好" + CLOSE
+    new = dlg.migrate_inline_markers(old)
+    assert "«" not in new
+    blocks = dlg.scan_inline_blocks(new)
+    assert len(blocks) == 1
+    assert blocks[0]["id"] == "d1"
+    assert blocks[0]["content"] == "你好"
+    # 迁移是幂等的：新写法再迁一次不动。
+    assert dlg.migrate_inline_markers(new) == new
+
+
+def test_migration_fills_placeholder_into_empty_block():
+    """空块迁到零宽写法时要补上可见占位符（空块也要看得见）。"""
+
+    new = dlg.migrate_inline_markers("说：" + OPEN + CLOSE)
+    assert dlg.BLOCK_PLACEHOLDER in new
+    blocks = dlg.scan_inline_blocks(new)
+    assert len(blocks) == 1
+    assert blocks[0]["content"] == dlg.BLOCK_PLACEHOLDER
+
+
+def test_placeholder_is_stripped_and_empty_block_skipped():
+    """空块里的可见占位符不产台词，也不漏进正文。"""
+
+    rows = [{"start": 0.0, "end": 5.0, "text": "说：" + OPEN0 + dlg.BLOCK_PLACEHOLDER + CLOSE0}]
+    out_rows, dialogue, _visible, _warnings = dlg.compile_inline_blocks(rows, [_block()])
+    assert dialogue["speakers"] == []
+    assert dlg.BLOCK_PLACEHOLDER not in out_rows[0]["text"]
+
+
+def test_frontend_and_backend_share_the_same_zero_width_alphabet():
+    """前端的定界符编码必须与后端逐字一致。"""
+
+    import re
+
+    found = re.search(r"INLINE_BLOCK_ALPHABET\s*=\s*\[(.*?)\]", COMMON_JS, re.S)
+    assert found, "前端找不到 INLINE_BLOCK_ALPHABET"
+    symbols = re.findall(r'"(.*?)"', found.group(1))
+    decoded = [bytes(item, "utf-8").decode("unicode_escape") for item in symbols]
+    assert tuple(decoded) == dlg.BLOCK_ALPHABET, decoded
+    assert "\\u2060" in COMMON_JS, "前端的魔数与后端不一致"
+    assert str(dlg.BLOCK_PLACEHOLDER) in COMMON_JS, "前端的占位符与后端不一致"
