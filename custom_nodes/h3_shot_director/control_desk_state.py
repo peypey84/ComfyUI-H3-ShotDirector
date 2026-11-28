@@ -26,24 +26,32 @@ try:
     from .core import (
         ASPECT_RATIOS,
         GRID_ORDER_CHOICES,
+        LANGUAGE_ACCENTS,
+        LIP_SYNC_PRIORITIES,
         MOTION_STRENGTH_CHOICES,
         N_GRID_CHOICES,
         NATIVE_H3_SCHEDULERS,
         SHOT_SIZE_CHOICES,
         CAMERA_MOVEMENT_CHOICES,
         CAMERA_SPEED_CHOICES,
+        VOICE_EMOTIONS,
+        VOICE_STYLES,
         migrate_camera_choices,
     )
 except ImportError:  # direct pure-module tests
     from core import (  # type: ignore[no-redef]
         ASPECT_RATIOS,
         GRID_ORDER_CHOICES,
+        LANGUAGE_ACCENTS,
+        LIP_SYNC_PRIORITIES,
         MOTION_STRENGTH_CHOICES,
         N_GRID_CHOICES,
         NATIVE_H3_SCHEDULERS,
         SHOT_SIZE_CHOICES,
         CAMERA_MOVEMENT_CHOICES,
         CAMERA_SPEED_CHOICES,
+        VOICE_EMOTIONS,
+        VOICE_STYLES,
         migrate_camera_choices,
     )
 
@@ -67,17 +75,27 @@ except ImportError:  # direct pure-module tests
 try:
     from .h3_official_vocab import (
         AUDIO_RETENTION_MARKERS,
+        CONTINUITY_PHRASES,
         DEFAULT_SUBJECT_CATEGORY,
+        DIALOGUE_KINDS,
+        DIALOGUE_LANGUAGES,
         SUBJECT_CATEGORIES,
+        VISUAL_RETENTION_MARKERS,
         is_legacy_negative,
+        normalise_retention_marker,
         normalise_subject_category,
     )
 except ImportError:  # direct pure-module tests
     from h3_official_vocab import (  # type: ignore[no-redef]
         AUDIO_RETENTION_MARKERS,
+        CONTINUITY_PHRASES,
         DEFAULT_SUBJECT_CATEGORY,
+        DIALOGUE_KINDS,
+        DIALOGUE_LANGUAGES,
         SUBJECT_CATEGORIES,
+        VISUAL_RETENTION_MARKERS,
         is_legacy_negative,
+        normalise_retention_marker,
         normalise_subject_category,
     )
 
@@ -540,6 +558,9 @@ def _normalise_subjects(
                 "category": normalise_subject_category(item.get("category")),
                 "description": _text(item.get("description")).strip(),
                 "pool_ids": pool_ids,
+                # 视觉保留四档：用户在「视觉保留」抽屉里给这一行主体选的那一档。
+                # 空串＝按主体类目自动推导（官方 §6.3 要求标记与定义的角色一致）。
+                "retention": normalise_retention_marker(item.get("retention"), "visual"),
             }
         )
     return subjects
@@ -558,6 +579,131 @@ def _optional_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _default_dialogue() -> dict[str, Any]:
+    """台词块默认值（官方 base §5.4／§5.5）。
+
+    官方要求「说话人 ID 由系统按真实发声顺序分配」，所以这里**没有**编号字段：
+    抽屉里不提供 S1／S2 选择，编号是算出来的。
+    """
+
+    return {
+        "enabled": False,
+        "language": "Auto",
+        "lip_sync": LIP_SYNC_PRIORITIES[0],
+        "continuity": "",
+        "speakers": [],
+    }
+
+
+def _normalise_dialogue(value: Any) -> dict[str, Any]:
+    """归一化逐镜台词块。
+
+    老状态没有这个键 → 返回默认值（零迁移）。台词行的**时间只解析不钳制**：
+    越界要报错，不能被悄悄改成合法值（与 prompt_rows 同一口径）。
+    """
+
+    raw = value if isinstance(value, Mapping) else {}
+    language = _text(raw.get("language")).strip() or "Auto"
+    if language not in DIALOGUE_LANGUAGES:
+        language = "Auto"
+    lip_sync = _text(raw.get("lip_sync")).strip() or LIP_SYNC_PRIORITIES[0]
+    if lip_sync not in LIP_SYNC_PRIORITIES:
+        lip_sync = LIP_SYNC_PRIORITIES[0]
+    continuity = _text(raw.get("continuity")).strip()
+    if continuity not in CONTINUITY_PHRASES:
+        continuity = ""
+    speakers: list[dict[str, Any]] = []
+    raw_speakers = raw.get("speakers")
+    for item in raw_speakers if isinstance(raw_speakers, (list, tuple)) else ():
+        if not isinstance(item, Mapping):
+            continue
+        lines: list[dict[str, Any]] = []
+        raw_lines = item.get("lines")
+        for line in raw_lines if isinstance(raw_lines, (list, tuple)) else ():
+            if not isinstance(line, Mapping):
+                continue
+            kind = _text(line.get("kind")).strip() or "dialogue"
+            if kind not in DIALOGUE_KINDS:
+                kind = "dialogue"
+            lines.append(
+                {
+                    "start": _optional_float(line.get("start")),
+                    "end": _optional_float(line.get("end")),
+                    "text": _text(line.get("text")),
+                    "kind": kind,
+                }
+            )
+        voice = _text(item.get("voice")).strip() or VOICE_STYLES[0]
+        if voice not in VOICE_STYLES:
+            voice = VOICE_STYLES[0]
+        emotion = _text(item.get("emotion")).strip() or VOICE_EMOTIONS[0]
+        if emotion not in VOICE_EMOTIONS:
+            emotion = VOICE_EMOTIONS[0]
+        accent = _text(item.get("accent")).strip()
+        if accent and accent not in LANGUAGE_ACCENTS:
+            accent = ""
+        speakers.append(
+            {
+                "name": _text(item.get("name")).strip(),
+                "subject": _text(item.get("subject")).strip(),
+                "voice": voice,
+                "emotion": emotion,
+                "accent": accent,
+                "lines": lines,
+            }
+        )
+    return {
+        "enabled": bool(raw.get("enabled")),
+        "language": language,
+        "lip_sync": lip_sync,
+        "continuity": continuity,
+        "speakers": speakers,
+    }
+
+
+def _normalise_visible_text(value: Any) -> list[dict[str, Any]]:
+    """归一化「画面可见文字」列表。
+
+    官方要求：画面上真实可见的招牌／字幕／霓虹字，用英文双引号包住，
+    **原样保留、不翻译**。所以 text 是原文，context 是英文描述。
+    """
+
+    raw = value if isinstance(value, (list, tuple)) else []
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        items.append(
+            {
+                "start": _optional_float(entry.get("start")),
+                "end": _optional_float(entry.get("end")),
+                "text": _text(entry.get("text")),
+                "context": _text(entry.get("context")).strip(),
+            }
+        )
+    return items
+
+
+def _normalise_visual_markers(value: Any) -> dict[str, str]:
+    """视觉保留四档覆盖：按**素材池 id** 存。
+
+    **不按序号存** —— sound.audio_markers 按序号存，删掉靠前的素材后标记会
+    错位到下一路（ACCEPTANCE §40.5 记的已知限制）。视觉侧不能再犯一次，
+    所以这里按素材 id 索引。
+    """
+
+    raw = value if isinstance(value, Mapping) else {}
+    markers: dict[str, str] = {}
+    for key, marker in raw.items():
+        pool_id = str(key or "").strip()
+        if not pool_id:
+            continue
+        text = normalise_retention_marker(marker, "visual")
+        if text:
+            markers[pool_id] = text
+    return markers
 
 
 def _normalise_prompt_rows(value: Any, duration_seconds: Any = None) -> list[dict[str, Any]]:
@@ -719,7 +865,13 @@ def _default_shot(index: int) -> dict[str, Any]:
         # 分行提示词：每一行是「起始秒 / 结束秒 / 提示词」。
         # 空列表表示还没分行（旧状态由 prompt_text 回填成一行）。
         "prompt_rows": [],
+        # 创作方式（老字段）：工作台已不再暴露这个下拉，形态改由**行数**涌现
+        # （一行＝单段描述，多行＝时间轴分行）。这里保留原值，供导演包往返与
+        # 老包兼容，不再被界面消费。
         "input_style": "natural",
+        # 「原样直通」老项目的一次性告警确认位：原文一直保留在 prompt_rows 里，
+        # 只是输出改成官方三段／六段结构。用户点过「知道了」就不再提醒。
+        "input_style_ack": False,
         "camera": _default_camera(),
         "continuity": {
             # 衔接方式：None＝跟随全局（globals.continuity_mode）。
@@ -753,6 +905,12 @@ def _default_shot(index: int) -> dict[str, Any]:
         # 主体清单（逐条添加）：名称（身份短语）＋ 官方四类之一 ＋ 描述 ＋ 绑定的参考图。
         # 旧状态里的「参考人物 / 参考背景」用途桶在解析时迁移成这里的主体条目。
         "subjects": _default_subjects(),
+        # 台词与画面文字（官方 base §5.4／§5.5）：逐镜结构化台词。
+        "dialogue": _default_dialogue(),
+        # 画面可见文字（官方要求原样保留，用英文双引号包住）。
+        "visible_text": [],
+        # 视觉保留四档：按素材池 id 存（不按序号 —— 删除靠前的素材不会串位）。
+        "visual_markers": {},
         # 导入来的导演稿原文（六段），导出时原样带回；新写的镜头留空。
         "director_draft": "",
         "assets": {
@@ -1152,6 +1310,7 @@ def _normalise_shot(
         "prompt_text": prompt_text,
         "prompt_rows": prompt_rows,
         "input_style": _choice(raw.get("input_style"), INPUT_STYLES, "natural", "填写方式"),
+        "input_style_ack": bool(raw.get("input_style_ack")),
         "camera": _normalise_camera(raw.get("camera")),
         "continuity": _normalise_continuity(raw.get("continuity")),
         "sound": _normalise_sound(raw.get("sound")),
@@ -1159,6 +1318,9 @@ def _normalise_shot(
         "advanced_supplement": _text(raw.get("advanced_supplement")),
         "production": _normalise_production_override(raw.get("production")),
         "subjects": subjects,
+        "dialogue": _normalise_dialogue(raw.get("dialogue")),
+        "visible_text": _normalise_visible_text(raw.get("visible_text")),
+        "visual_markers": _normalise_visual_markers(raw.get("visual_markers")),
         "director_draft": _text(raw.get("director_draft")),
         "assets": assets,
         "status": _choice(raw.get("status"), SHOT_STATUSES, "pending", "分镜状态"),
@@ -2115,6 +2277,11 @@ def _collect_references(
                 "subject_ids": [str(subject.get("id") or "") for subject in bound_subjects],
                 "subject_names": [str(subject.get("name") or "") for subject in bound_subjects],
             }
+            if group in ("images", "videos"):
+                # 视觉保留四档覆盖：按**素材池 id** 索引（不是序号），
+                # 删除靠前的素材后其余素材的档位不会串位。
+                marker = str((shot.get("visual_markers") or {}).get(entry["id"]) or "")
+                item["retention"] = marker if marker in VISUAL_RETENTION_MARKERS else ""
             if group == "videos":
                 item["include_audio"] = bool(slot.get("include_audio"))
                 # 视频原声默认 fully_copy；「使用原声」选了别的路时会被降成 reference
@@ -2370,6 +2537,9 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
                 "input_style": str(shot.get("input_style") or "natural"),
                 "prompt_text": str(shot.get("prompt_text") or ""),
                 "prompt_rows": list(config.get("prompt_rows") or []),
+                # 台词与画面文字（官方 base §5.4／§5.5）：逐镜结构化台词。
+                "dialogue": dict(shot.get("dialogue") or {}),
+                "visible_text": list(shot.get("visible_text") or []),
                 "config": config,
                 "continuity_mode": continuity_mode,
                 "continuity_source": source,

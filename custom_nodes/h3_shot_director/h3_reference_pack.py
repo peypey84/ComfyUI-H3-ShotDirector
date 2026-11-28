@@ -19,9 +19,16 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 try:
-    from .h3_official_vocab import normalise_subject_category, subject_retention_for
+    from .h3_official_vocab import (
+        VISUAL_RETENTION_DETAILS,
+        VISUAL_RETENTION_MARKERS,
+        normalise_subject_category,
+        subject_retention_for,
+    )
 except ImportError:  # direct pure-module tests
     from h3_official_vocab import (  # type: ignore[no-redef]
+        VISUAL_RETENTION_DETAILS,
+        VISUAL_RETENTION_MARKERS,
         normalise_subject_category,
         subject_retention_for,
     )
@@ -435,6 +442,11 @@ def attach_subjects(
         if key:
             alias = dedupe_alias(f"@{key}", used_alias)
         marker, detail = subject_retention_for(category)
+        # 主体也允许用户显式覆盖保留标记；覆盖后说明句要跟着标记走。
+        stored = str(item.get("retention") or "").strip()
+        if stored in VISUAL_RETENTION_MARKERS:
+            marker = stored
+            detail = VISUAL_RETENTION_DETAILS.get(marker, detail)
         records.append(
             {
                 "token": token,
@@ -478,9 +490,12 @@ def build_reference_pack(
     token_to_alias: dict[str, str] = {}
     picture_roles: dict[str, str] = {}
     picture_retentions: dict[str, str] = {}
+    # 「用户显式选过」的标记（区别于按用途自动推导出来的）。
+    picture_retention_explicit: dict[str, bool] = {}
     picture_token_by_pool: dict[str, str] = {}
     video_roles: dict[str, str] = {}
     video_retentions: dict[str, str] = {}
+    video_retention_explicit: dict[str, bool] = {}
     audio_roles: dict[str, str] = {}
     audio_retentions: dict[str, str] = {}
     audio_sources: dict[str, str] = {}
@@ -501,6 +516,13 @@ def build_reference_pack(
         alias = dedupe_alias(normalize_alias(requested, fallback), used)
         role = _item_role(item)
         marker, _detail = picture_retention_for(role)
+        # 用户在「视觉保留」抽屉里显式选过保留标记：以用户为准
+        # （空/非法＝按用途自动推导）。这是**用户覆盖**，与自动推导要分得开：
+        # 未绑主体的图只有被显式覆盖时才写保留句（官方 §6.5 的例句里 <Picture N> 有保留行）。
+        stored = str(item.get("retention") or "").strip()
+        if stored in VISUAL_RETENTION_MARKERS:
+            marker = stored
+            picture_retention_explicit[token] = True
         alias_to_token[alias] = token
         # 槽位默认别名始终可用（界面预览曾因此误报「@主角身份 没有对应素材」）。
         if fallback not in alias_to_token:
@@ -536,6 +558,11 @@ def build_reference_pack(
         alias = dedupe_alias(normalize_alias(requested, f"@参考视频{index}"), used)
         role = _item_role(item) or "动作与节奏"
         marker, _detail = video_retention_for(role)
+        # 同图片：用户在「视觉保留」抽屉里显式选过的档位以用户为准。
+        stored = str(item.get("retention") or "").strip()
+        if stored in VISUAL_RETENTION_MARKERS:
+            marker = stored
+            video_retention_explicit[token] = True
         alias_to_token[alias] = token
         token_to_alias[token] = alias
         video_roles[token] = role
@@ -632,8 +659,10 @@ def build_reference_pack(
         "token_to_alias": token_to_alias,
         "picture_roles": picture_roles,
         "picture_retentions": picture_retentions,
+        "picture_retention_explicit": picture_retention_explicit,
         "video_roles": video_roles,
         "video_retentions": video_retentions,
+        "video_retention_explicit": video_retention_explicit,
         "audio_roles": audio_roles,
         "audio_retentions": audio_retentions,
         "audio_sources": audio_sources,

@@ -285,6 +285,60 @@ RETENTION_LABELS: dict[str, str] = {
     "reference": "仅作参考",
 }
 
+#: 视觉保留四档 → 写进 ``retention_analysis`` 的英文说明。
+#:
+#: 音频侧有 ``AUDIO_RETENTION_DETAILS``（在 ``h3_reference_pack``），
+#: 视觉侧原先**缺**这一份：用户改了保留标记，说明句却还写着旧档的解释，
+#: 两处自相矛盾（提示词不许撒谎）。补上这一份，说明句才能跟着标记走。
+VISUAL_RETENTION_DETAILS: dict[str, str] = {
+    "fully_preserved": "retain the identity, appearance and body proportions",
+    "partially_preserved": "keep the shape, material and colour of the referenced items",
+    "attribute_transfer": "transfer style, action, expression or pose traits without copying identity",
+    "weak_reference": "borrow the space, atmosphere and lighting only",
+}
+
+#: 中文声线 → 英文「音色描述」（**项目口径**：官方没有给这张对照表，
+#: 但官方要求「首次出现要给足识别信息：音高／音色／语速／口音」，
+#: 所以界面上的中文档位必须能落到英文正文里）。
+DIALOGUE_VOICE_PHRASES: dict[str, str] = {
+    # 「自动匹配角色」＝不额外描述音色（由主体身份短语承担）。
+    "自动匹配角色": "",
+    "青年男声": "clear youthful male voice",
+    "青年女声": "clear youthful female voice",
+    "中年男声": "steady middle-aged male voice",
+    "中年女声": "steady middle-aged female voice",
+    "少年声": "soft adolescent voice",
+    "少女声": "soft young-girl voice",
+    "老年男声": "weathered elderly male voice",
+    "老年女声": "weathered elderly female voice",
+    "非人声线": "non-human vocal timbre",
+}
+
+#: 中文情绪／语气 → 英文语气形容词（项目口径，同上）。
+DIALOGUE_EMOTION_PHRASES: dict[str, str] = {
+    "自然": "",
+    "冷静": "calm",
+    "紧张": "tense",
+    "愤怒": "angry",
+    "悲伤": "sorrowful",
+    "喜悦": "cheerful",
+    "威严": "authoritative",
+    "恐惧": "frightened",
+    "低声耳语": "hushed",
+}
+
+#: 中文口音 → 英文口音描述（项目口径，同上）。
+DIALOGUE_ACCENT_PHRASES: dict[str, str] = {
+    "普通话": "with a standard Mandarin accent",
+    "粤语": "with a Cantonese accent",
+    "四川话": "with a Sichuan accent",
+    "东北话": "with a Northeastern Mandarin accent",
+    "英语": "with an English accent",
+    "日语": "with a Japanese accent",
+    "韩语": "with a Korean accent",
+    "跟随台词自动判断": "",
+}
+
 #: 台词类型（官方 base §4.4「Speakers, Dialogue, and Singing」）。
 DIALOGUE_KINDS: dict[str, str] = {
     "dialogue": "对白",
@@ -474,6 +528,17 @@ def retention_option_labels(kind: str = "visual") -> list[dict[str, str]]:
         }
         for marker in markers
     ]
+
+
+def normalise_retention_marker(value: Any, kind: str = "visual") -> str:
+    """保留标记 → 官方四档之一；非法值回落空串（= 按用途自动推导）。
+
+    状态层、导演包校验器与内核共用这一份值域判定，避免三处各抄一遍。
+    """
+
+    text = str(value or "").strip()
+    markers = AUDIO_RETENTION_MARKERS if str(kind) == "audio" else VISUAL_RETENTION_MARKERS
+    return text if text in markers else ""
 
 
 def subject_category_option_labels() -> list[dict[str, str]]:
@@ -804,8 +869,11 @@ __all__ = [
     "CONTINUITY_LABELS",
     "CONTINUITY_PHRASES",
     "DEFAULT_SUBJECT_CATEGORY",
+    "DIALOGUE_ACCENT_PHRASES",
+    "DIALOGUE_EMOTION_PHRASES",
     "DIALOGUE_KINDS",
     "DIALOGUE_LANGUAGES",
+    "DIALOGUE_VOICE_PHRASES",
     "EXPLICIT_TRANSITION_TYPES",
     "FRAME_ANCHOR_PHRASES",
     "FRAME_ANCHOR_RETENTION_NOTES",
@@ -831,6 +899,7 @@ __all__ = [
     "SUBJECT_CATEGORY_RETENTION",
     "TASK_TYPES",
     "TRANSITION_TYPES",
+    "VISUAL_RETENTION_DETAILS",
     "VISUAL_RETENTION_MARKERS",
     "amplitude_option_labels",
     "check_body_language",
@@ -844,6 +913,7 @@ __all__ = [
     "normalise_amplitude",
     "normalise_frame_anchor",
     "normalise_motion_type",
+    "normalise_retention_marker",
     "normalise_shot_size",
     "normalise_speed",
     "normalise_style",

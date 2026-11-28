@@ -43,8 +43,13 @@ def test_drawer_is_renamed_to_other_settings():
 def test_other_settings_sits_just_above_the_final_prompt_drawer():
     """中栏顺序：… → 其他设定 → 最终提示词（仍然收在最后）。"""
 
-    assert "editor.append(soundDrawer, styleDrawer, otherDrawer);" in MAIN_JS, "其他设定要排在最后一个抽屉之前"
-    tail = MAIN_JS.split("editor.append(soundDrawer, styleDrawer, otherDrawer);")[1]
+    # 2026-11-28：新增「视觉保留」抽屉，排在「声音与配乐」上方（用户指定位置）。
+    assert (
+        "editor.append(visualDrawer, soundDrawer, styleDrawer, otherDrawer);" in MAIN_JS
+    ), "其他设定要排在最后一个抽屉之前"
+    tail = MAIN_JS.split(
+        "editor.append(visualDrawer, soundDrawer, styleDrawer, otherDrawer);"
+    )[1]
     assert "editor.append(previewDrawer);" in tail, "最终提示词仍然追加在最后"
 
 

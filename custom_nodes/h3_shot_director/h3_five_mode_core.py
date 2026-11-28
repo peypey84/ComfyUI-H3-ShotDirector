@@ -16,6 +16,9 @@ try:
     from .mention_core import compile_connected_mentions, scan_raw_mentions
     from .h3_official_vocab import (
         CAMERA_MOTION_VERBS,
+        DIALOGUE_ACCENT_PHRASES,
+        DIALOGUE_EMOTION_PHRASES,
+        DIALOGUE_VOICE_PHRASES,
         LEGACY_SPEED_WARNINGS,
         SHOT_SIZE_PHRASES,
         check_body_language,
@@ -26,6 +29,7 @@ try:
         subject_definition_sentence,
         subject_role_phrase,
     )
+    from .h3_official_vocab import VISUAL_RETENTION_DETAILS
     from .h3_reference_pack import (
         AUDIO_RETENTION_DETAILS,
         AUDIO_RETENTION_MARKERS,
@@ -33,6 +37,7 @@ try:
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
         VISUAL_RETENTION_MARKERS,
+        alias_key,
         attach_subjects,
         audio_retention_for,
         picture_retention_for,
@@ -42,6 +47,9 @@ except ImportError:  # direct pure-module tests
     from mention_core import compile_connected_mentions, scan_raw_mentions
     from h3_official_vocab import (  # type: ignore[no-redef]
         CAMERA_MOTION_VERBS,
+        DIALOGUE_ACCENT_PHRASES,
+        DIALOGUE_EMOTION_PHRASES,
+        DIALOGUE_VOICE_PHRASES,
         LEGACY_SPEED_WARNINGS,
         SHOT_SIZE_PHRASES,
         check_body_language,
@@ -52,6 +60,7 @@ except ImportError:  # direct pure-module tests
         subject_definition_sentence,
         subject_role_phrase,
     )
+    from h3_official_vocab import VISUAL_RETENTION_DETAILS  # type: ignore[no-redef]
     from h3_reference_pack import (  # type: ignore[no-redef]
         AUDIO_RETENTION_DETAILS,
         AUDIO_RETENTION_MARKERS,
@@ -59,6 +68,7 @@ except ImportError:  # direct pure-module tests
         ROLE_BACKGROUND,
         ROLE_CHARACTER,
         VISUAL_RETENTION_MARKERS,
+        alias_key,
         attach_subjects,
         audio_retention_for,
         picture_retention_for,
@@ -353,9 +363,71 @@ def _dialogue_text(value: str) -> str:
         if len(text) >= 2 and text.startswith(left) and text.endswith(right):
             text = text[len(left):-len(right)].strip()
             break
-    if text and text[-1] not in "。！？!?.":
-        text += "." if _detect_dialogue_language(text) == "English" else "。"
+    # 波浪号 / 项目符号 / 装饰性省略号：官方 ref §6.4 要求去掉。
+    text = re.sub(r"[~〜～]+", "", text)
+    text = re.sub(r"^[\-•·*]+\s*", "", text)
+    text = re.sub(r"…{1,}", ".", text)
+    text = re.sub(r"\.{3,}", ".", text)
+    # 句末标点统一到官方基础写法：陈述句 . / 问句 ? / 感叹句 !
+    if text:
+        ending = {"。": ".", "？": "?", "！": "!"}
+        last = text[-1]
+        if last in ending:
+            text = text[:-1] + ending[last]
+        elif last not in ".?!":
+            text += "."
+    # 重复装饰标点：官方要求去掉（?? → ?，…… → .）。
+    text = re.sub(r"([.!?])\1+", r"\1", text)
     return text
+
+
+def speaker_identity_key(subject_name: Any = "", speaker_name: Any = "") -> str:
+    """说话人的稳定身份键（跨镜 ``(Sx)`` 的唯一依据）。
+
+    * 绑了主体 → ``subject:<主体名规范化>``；
+    * 没绑主体 → ``name:<说话人名称规范化>``。
+
+    规范化走 ``alias_key``（与素材别名同一套规则），所以「女主角」与「女主角 」
+    认成同一个人 —— 跨镜的 ID 才稳。
+
+    工作台层（``control_desk_dialogue``）与内核层必须用**同一份**规则，
+    否则抽屉里的说话人与内联快捷式会拿到两个不同的编号。
+    """
+
+    text = str(subject_name or "").strip()
+    if text:
+        key = alias_key(text)
+        if key:
+            return "subject:" + key
+    text = str(speaker_name or "").strip()
+    key = alias_key(text)
+    return ("name:" + key) if key else ""
+
+
+def _delivery_phrase(voice: Any, emotion: Any, accent: Any) -> tuple[str, str]:
+    """中文档位 → 英文「音色短语核心」与「完整语气短语」。
+
+    官方 base §5.4 要求说话人首次出现时给足识别信息（音高／音色／语速／口音），
+    所以声线与情绪要合成一个 ``in a …`` 短语，口音跟在后面。
+
+    返回 ``(核心名词短语, 完整语气短语)``：核心用于「没有主体标签」时当身份短语，
+    完整短语用于「有主体标签」时当语气描述。
+    """
+
+    noun = DIALOGUE_VOICE_PHRASES.get(str(voice or ""), "")
+    adj = DIALOGUE_EMOTION_PHRASES.get(str(emotion or ""), "")
+    tail = DIALOGUE_ACCENT_PHRASES.get(str(accent or ""), "")
+    # 冠词统一在这里加一次：情绪形容词要落在冠词之后（a calm clear voice）。
+    if noun:
+        core = ("a " + " ".join(part for part in (adj, noun) if part)).strip()
+    elif adj:
+        core = "a " + adj + " tone"
+    else:
+        core = ""
+    text = "in " + core if core else ""
+    if tail:
+        text = (text + " " + tail).strip() if text else tail
+    return core, text
 
 
 def _detect_dialogue_language(value: str) -> str:
@@ -399,6 +471,8 @@ def _compile_ref_dialogue_shortcuts(
     alias_to_token: Mapping[str, str],
     subject_alias_to_token: Mapping[str, str],
     picture_to_subject: Mapping[str, str],
+    subject_name_by_token: Mapping[str, str] | None = None,
+    speaker_ids: Any = None,
 ) -> tuple[str, dict[str, str], dict[str, int], tuple[str, ...]]:
     """Compile ``@人物 @参考声音N 台词：...`` into H3 speaker syntax.
 
@@ -455,6 +529,32 @@ def _compile_ref_dialogue_shortcuts(
         )
 
     speaker_by_subject: dict[str, int] = {}
+    # 全片说话人 registry（工作台算好传进来）：官方要求「同一说话人跨镜头保持
+    # 同一个 ID」，所以这里**不再逐镜重新编号**。
+    external_ids = _coerce_json_value(speaker_ids, {})
+    if not isinstance(external_ids, Mapping):
+        external_ids = {}
+    names_by_token = dict(subject_name_by_token or {})
+    local_next = 0
+    for value in external_ids.values():
+        assigned = str(value or "")
+        if assigned.startswith("S") and assigned[1:].isdigit():
+            local_next = max(local_next, int(assigned[1:]))
+
+    def resolve_speaker_number(subject: str) -> int:
+        """说话人编号：优先用全片 registry，没有才退回本函数内局部编号。"""
+
+        nonlocal local_next
+        name = str(names_by_token.get(subject) or "")
+        key = speaker_identity_key(name)
+        assigned = str(external_ids.get(key) or "")
+        if assigned.startswith("S") and assigned[1:].isdigit():
+            return int(assigned[1:])
+        if subject not in speaker_by_subject:
+            local_next += 1
+            speaker_by_subject[subject] = local_next
+        return speaker_by_subject[subject]
+
     audio_to_subject: dict[str, str] = {}
     subject_to_audio: dict[str, str] = {}
     used_aliases: list[str] = []
@@ -483,9 +583,7 @@ def _compile_ref_dialogue_shortcuts(
                 f"{person_alias}不能作为说话人；"
                 "请在本镜的「主体」里命名并选中它"
             )
-        if subject not in speaker_by_subject:
-            speaker_by_subject[subject] = len(speaker_by_subject) + 1
-        speaker = speaker_by_subject[subject]
+        speaker = resolve_speaker_number(subject)
         used_aliases.append(person_alias)
 
         if audio_alias:
@@ -509,10 +607,21 @@ def _compile_ref_dialogue_shortcuts(
         )
 
     compiled = pattern.sub(replace, raw)
+    # 外部 registry 里、且本镜有主体的说话人：编号也写进 speaker_by_subject，
+    # 这样「参考声音绑定到某个主体」的说明句用的是同一个 (Sx)。
+    for key, value in external_ids.items():
+        assigned = str(value or "")
+        if not (assigned.startswith("S") and assigned[1:].isdigit()):
+            continue
+        for token, name in names_by_token.items():
+            if speaker_identity_key(name) == key:
+                speaker_by_subject.setdefault(token, int(assigned[1:]))
+                break
     return compiled, audio_to_subject, speaker_by_subject, tuple(dict.fromkeys(used_aliases))
 
 
-def _build_shot_body(
+
+def _build_shot_entries(
     *,
     input_mode: str,
     duration_seconds: int | float,
@@ -522,31 +631,27 @@ def _build_shot_body(
     shot_2: str,
     shot_3_start: float,
     shot_3: str,
-    free_prompt: str,
     shots: Sequence[tuple[float, str]] | None = None,
     global_text: str = "",
-) -> tuple[str, int, tuple[str, ...]]:
-    if input_mode not in CHINESE_PROMPT_MODES:
-        raise ValueError(f"不支持的填写方式：{input_mode}")
+) -> tuple[list[tuple[float, str]], int, tuple[str, ...]]:
+    """正文 → 段落条目列表 ``[(起始秒, 正文), …]``。
 
-    # 全局提示词排在第一段之前（与既有拼接口径一致：全局 → 本镜）。
+    **形态是涌现的**：一行＝一条目（``[Shot 1]`` 整段），多行＝多条目
+    （``[Shot N] At MM:SS.mmm, the shot cuts to …``）。所以这里既不读「创作方式」，
+    也不新增任何形态开关 —— 条目数就是形态。
+
+    「自由提示词」不在这里处理：它整段透传、不分段，由 :func:`_build_shot_body`
+    单独走（画布节点的「高级直通」仍保留这个行为）。
+    """
+
     prefix = _clean(global_text)
-
-    if input_mode == "自由提示词":
-        raw = _clean(free_prompt)
-        if not raw:
-            raise ValueError("选择自由提示词时，请填写自由提示词")
-        if prefix:
-            raw = f"{prefix}\n{raw}"
-        return raw, 0, ()
-
     if input_mode == "简单描述（推荐）":
         description = _clean(simple_description)
         if not description:
             raise ValueError("请填写视频内容")
         if prefix:
             description = f"{prefix}\n{description}"
-        return f"[Shot 1] {description}", 1, ()
+        return [(0.0, description)], 1, ()
 
     duration = float(duration_seconds)
     entries: list[tuple[float, str]] = []
@@ -581,14 +686,358 @@ def _build_shot_body(
         previous = start
     if duration_seconds <= 5 and len(entries) >= 3:
         warnings.append("5秒内使用3个镜头，请避免每个镜头同时安排过多动作")
+    return entries, len(entries), tuple(warnings)
 
+
+def _render_shot_entries(entries: Sequence[tuple[float, str]]) -> str:
+    """段落条目 → 官方正文（``[Shot N]`` 结构）。
+
+    官方写法：``[Shot 2] At 00:04.000, the shot cuts to …``（时间戳＝新镜头开始时刻）。
+    官方基础模式指南 §4.2 把普通切镜的短语限定为 camera/shots cuts to、
+    transitions to、changes to、switches to 五种，这里用其中最通用的一种。
+    """
+
+    if not entries:
+        return ""
     parts = [f"[Shot 1] {entries[0][1]}"]
     for index, (start, content) in enumerate(entries[1:], start=2):
-        # 官方写法：``[Shot 2] At 00:04.000, the shot cuts to …``（时间戳＝新镜头开始时刻）。
-        # 官方基础模式指南 §4.2 把普通切镜的短语限定为 camera/shots cuts to、
-        # transitions to、changes to、switches to 五种，这里用其中最通用的一种。
         parts.append(f"[Shot {index}] At {_format_cut_time(start)}, the shot cuts to {content}")
-    return "\n\n".join(parts), len(entries), tuple(warnings)
+    return "\n\n".join(parts)
+
+
+def _build_shot_body(
+    *,
+    input_mode: str,
+    duration_seconds: int | float,
+    simple_description: str,
+    shot_1: str,
+    shot_2_start: float,
+    shot_2: str,
+    shot_3_start: float,
+    shot_3: str,
+    free_prompt: str,
+    shots: Sequence[tuple[float, str]] | None = None,
+    global_text: str = "",
+) -> tuple[str, int, tuple[str, ...]]:
+    if input_mode not in CHINESE_PROMPT_MODES:
+        raise ValueError(f"不支持的填写方式：{input_mode}")
+
+    # 全局提示词排在第一段之前（与既有拼接口径一致：全局 → 本镜）。
+    prefix = _clean(global_text)
+
+    if input_mode == "自由提示词":
+        raw = _clean(free_prompt)
+        if not raw:
+            raise ValueError("选择自由提示词时，请填写自由提示词")
+        if prefix:
+            raw = f"{prefix}\n{raw}"
+        return raw, 0, ()
+
+    entries, shot_count, warnings = _build_shot_entries(
+        input_mode=input_mode,
+        duration_seconds=duration_seconds,
+        simple_description=simple_description,
+        shot_1=shot_1,
+        shot_2_start=shot_2_start,
+        shot_2=shot_2,
+        shot_3_start=shot_3_start,
+        shot_3=shot_3,
+        shots=shots,
+        global_text=global_text,
+    )
+    return _render_shot_entries(entries), shot_count, warnings
+
+
+def _apply_body_items(
+    entries: Sequence[tuple[float, str]],
+    items: Sequence[Mapping[str, Any]],
+) -> list[tuple[float, str]]:
+    """把台词句、可见文字句**按时间落进对应段落**。
+
+    落点规则：一句话属于「起始时间落在它之后、且是最后一个」的那一段；
+    早于第一段的落进第一段。
+    """
+
+    result = [(float(start), str(text)) for start, text in entries]
+    if not result:
+        return result
+    for item in items:
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            moment = float(item.get("start"))
+        except (TypeError, ValueError):
+            moment = 0.0
+        target = 0
+        for index, (entry_start, _) in enumerate(result):
+            if entry_start <= moment:
+                target = index
+            else:
+                break
+        entry_start, entry_text = result[target]
+        result[target] = (entry_start, f"{entry_text}\n{text}" if entry_text else text)
+    return result
+
+
+def _coerce_json_value(value: Any, fallback: Any) -> Any:
+    """节点输入是 JSON 字符串；这里解回结构，解不动就回默认值。"""
+
+    if isinstance(value, (Mapping, list, tuple)):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return fallback
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError):
+        return fallback
+    if isinstance(fallback, dict) and isinstance(parsed, dict):
+        return parsed
+    if isinstance(fallback, list) and isinstance(parsed, list):
+        return parsed
+    return fallback
+
+
+def _segment_index(moment: float, starts: Sequence[float]) -> int:
+    """某个时刻落在第几段（起始时间不大于它的最后一段）。"""
+
+    index = 0
+    for position, value in enumerate(starts):
+        if value <= moment:
+            index = position
+        else:
+            break
+    return index
+
+
+def _speaker_identity(
+    speaker: Mapping[str, Any],
+    tokens: Mapping[str, str],
+) -> tuple[str, str]:
+    """（身份短语, 语气短语）。
+
+    官方 base §5.4：身份短语、ID、动作、语气写在 d 标签**外面**。
+    """
+
+    subject_name = str(speaker.get("subject") or "").strip()
+    name = str(speaker.get("name") or "").strip()
+    core, delivery = _delivery_phrase(
+        speaker.get("voice"), speaker.get("emotion"), speaker.get("accent")
+    )
+    token = str(tokens.get(subject_name) or "")
+    if token:
+        # 多参模式：官方要求「被引用的主体发声时，视觉参考标签与说话人 ID 都要保留」。
+        return token, delivery
+    if subject_name:
+        # 基础模式没有参考包就没有 <Subject N>：用主体名当身份短语。
+        return subject_name, delivery
+    if name:
+        return f"The {name}", delivery
+    if core:
+        return core[:1].upper() + core[1:], ""
+    return "An unidentified speaker", ""
+
+
+def _speech_sentence(
+    *,
+    identity: str,
+    speaker_id: str,
+    delivery: str,
+    kind: str,
+    language: str,
+    text: str,
+) -> str:
+    """一句话的官方写法。
+
+    * 对白 → ``… says: <d>[语言] 原文</d>``
+    * 旁白 → ``… says in an off-screen voiceover: <d>…</d>`` ＋ 嘴唇保持闭合的说明
+      （官方固定句式）
+    * 歌词 → ``… sings: <d>…</d>``
+    """
+
+    head = f"{identity} ({speaker_id})"
+    if kind == "narration":
+        return (
+            f"{head} says in an off-screen voiceover: <d>[{language}] {text}</d> "
+            "while all on-screen characters" + chr(39) + " lips remain completely closed."
+        )
+    if kind == "lyric":
+        return f"{head} {delivery} sings: <d>[{language}] {text}</d>".replace("  ", " ")
+    return f"{head} {delivery} says: <d>[{language}] {text}</d>".replace("  ", " ")
+
+
+def _compile_speech_items(
+    *,
+    dialogue: Any = None,
+    visible_text: Any = None,
+    subject_token_by_name: Mapping[str, str] | None = None,
+    speaker_ids: Any = None,
+    duration_seconds: float = 0.0,
+    segment_starts: Sequence[float] = (),
+) -> list[dict[str, Any]]:
+    """把台词与画面可见文字编译成**按时间落段**的句子。
+
+    官方口径：
+
+* 台词写在 d 标签里（**只有**语言标签 + 用户原文），身份短语、ID、语气写在外面；
+* 画面可见文字用英文双引号包住，原样保留、不翻译；
+* 跨切镜的台词：两段连接点都用 scenetrans，并写明声音跨切镜延续；
+* 被视频结尾截断：句末写 cutoff。
+
+    返回 ``[{"start": 秒, "text": 句子}, …]``，交给 _apply_body_items 落段。
+    """
+
+    block = _coerce_json_value(dialogue, {})
+    if not isinstance(block, Mapping):
+        block = {}
+    texts = _coerce_json_value(visible_text, [])
+    if not isinstance(texts, (list, tuple)):
+        texts = []
+    tokens = dict(subject_token_by_name or {})
+    # 全片编号表：说话人块里没带编号时，用身份键在这里查。
+    registry = _coerce_json_value(speaker_ids, {})
+    if not isinstance(registry, Mapping):
+        registry = {}
+    starts = [float(item) for item in segment_starts] or [0.0]
+    default_language = str(block.get("language") or "Auto").strip() or "Auto"
+    continuity = str(block.get("continuity") or "").strip()
+    if not continuity:
+        continuity = "continues seamlessly across the cut"
+
+    speakers = block.get("speakers")
+    events: list[dict[str, Any]] = []
+    for order, speaker in enumerate(speakers if isinstance(speakers, (list, tuple)) else ()):
+        if not isinstance(speaker, Mapping):
+            continue
+        speaker_id = str(speaker.get("speaker_id") or "").strip()
+        if not speaker_id:
+            # 没带编号就按身份键查全片编号表（工作台层已经算好）。
+            key = speaker_identity_key(
+                speaker.get("subject"), speaker.get("name")
+            )
+            speaker_id = str(registry.get(key) or "").strip()
+        if not speaker_id:
+            continue
+        lines = speaker.get("lines")
+        for line_order, line in enumerate(lines if isinstance(lines, (list, tuple)) else ()):
+            if not isinstance(line, Mapping):
+                continue
+            raw = str(line.get("text") or "").strip()
+            if not raw:
+                continue
+            try:
+                start = float(line.get("start"))
+            except (TypeError, ValueError):
+                start = 0.0
+            try:
+                end = float(line.get("end"))
+            except (TypeError, ValueError):
+                end = start
+            events.append(
+                {
+                    "speaker": speaker,
+                    "speaker_id": speaker_id,
+                    "raw": raw,
+                    "start": start,
+                    "end": end,
+                    "kind": str(line.get("kind") or "dialogue"),
+                    "order": (order, line_order),
+                }
+            )
+
+    items: list[dict[str, Any]] = []
+    # 本次编译里已经说过话的说话人：官方只要求**首次**给足识别信息，
+    # 后续出现可以简写成 "in the same voice"。
+    seen_speakers: set[str] = set()
+    groups: dict[tuple[int, float], list[dict[str, Any]]] = {}
+    for event in events:
+        key = (_segment_index(event["start"], starts), round(event["start"], 3))
+        groups.setdefault(key, []).append(event)
+
+    for key in sorted(groups):
+        group = groups[key]
+        segment = key[0]
+        distinct: list[str] = []
+        for event in group:
+            if event["speaker_id"] not in distinct:
+                distinct.append(event["speaker_id"])
+        parts: list[dict[str, Any]] = []
+        for event in group:
+            speaker = event["speaker"]
+            identity, delivery = _speaker_identity(speaker, tokens)
+            # 首次出现给足识别信息；本镜里已经说过话就简写成 "in the same voice"。
+            if event["speaker_id"] in seen_speakers or not bool(speaker.get("first", True)):
+                delivery = "in the same voice"
+            seen_speakers.add(str(event["speaker_id"]))
+            text = _dialogue_text(event["raw"])
+            language = default_language
+            if language == "Auto":
+                language = _detect_dialogue_language(text)
+            parts.append(
+                {
+                    "identity": identity,
+                    "delivery": delivery,
+                    "speaker_id": event["speaker_id"],
+                    "kind": event["kind"],
+                    "language": language,
+                    "text": text,
+                    "start": event["start"],
+                    "end": event["end"],
+                }
+            )
+        if len(distinct) > 1:
+            # 同一时刻多人发声：官方用复合编号 (S1,S2)。
+            identities = " and ".join(str(part["identity"]) for part in parts)
+            ids = ",".join(distinct)
+            language = str(parts[0]["language"])
+            merged = " ".join(str(part["text"]) for part in parts)
+            sentence = f"{identities} ({ids}) say together: <d>[{language}] {merged}</d>"
+        else:
+            part = parts[0]
+            sentence = _speech_sentence(
+                identity=str(part["identity"]),
+                speaker_id=str(part["speaker_id"]),
+                delivery=str(part["delivery"]),
+                kind=str(part["kind"]),
+                language=str(part["language"]),
+                text=str(part["text"]),
+            )
+        # 跨切镜：起点段尾写 scenetrans，后续段首写 scenetrans + 延续短语。
+        line_end = max(float(part["end"]) for part in parts)
+        last_segment = _segment_index(line_end, starts)
+        cross_cut = last_segment > segment
+        if cross_cut:
+            sentence = f"{sentence} <scenetrans>"
+        items.append({"start": float(key[1]), "text": sentence})
+        if cross_cut:
+            for follow in range(segment + 1, last_segment + 1):
+                items.append(
+                    {
+                        "start": starts[follow],
+                        "text": f"<scenetrans> The voice {continuity}.",
+                    }
+                )
+        # 被本镜结尾截断：句末写 cutoff（官方 §5.4）。
+        if float(duration_seconds) > 0 and line_end >= float(duration_seconds) - 1e-9:
+            items[-1]["text"] = str(items[-1]["text"]) + " <cutoff>"
+
+    for entry in texts:
+        if not isinstance(entry, Mapping):
+            continue
+        raw = str(entry.get("text") or "").strip()
+        if not raw:
+            continue
+        context = str(entry.get("context") or "").strip()
+        try:
+            start = float(entry.get("start"))
+        except (TypeError, ValueError):
+            start = 0.0
+        sentence = f'{context} reading "{raw}"' if context else f'The visible text reads "{raw}"'
+        items.append({"start": start, "text": sentence})
+
+    items.sort(key=lambda item: float(item.get("start") or 0.0))
+    return items
 
 
 def _append_constraints(body: str, constraints: str) -> str:
@@ -657,6 +1106,9 @@ def build_base_chinese_prompt(
     free_prompt: str = "",
     shots: Sequence[tuple[float, str]] | None = None,
     global_prompt_text: str = "",
+    dialogue: Any = None,
+    visible_text: Any = None,
+    speaker_ids: Any = None,
 ) -> ChinesePromptResult:
     """Build the documented three-field structure for T/I/FL/L2VA.
 
@@ -669,7 +1121,24 @@ def build_base_chinese_prompt(
     if duration <= 0:
         raise ValueError("视频时长必须大于0秒")
 
-    body, shot_count, warnings = _build_shot_body(
+    if input_mode == "自由提示词":
+        body, shot_count, warnings = _build_shot_body(
+            input_mode=input_mode,
+            duration_seconds=duration,
+            simple_description=simple_description,
+            shot_1=shot_1,
+            shot_2_start=shot_2_start,
+            shot_2=shot_2,
+            shot_3_start=shot_3_start,
+            shot_3=shot_3,
+            free_prompt=free_prompt,
+            shots=shots,
+            global_text=global_prompt_text,
+        )
+        return ChinesePromptResult(body, mode, input_mode, "原样放行", 0)
+
+    # 条目化：台词与画面可见文字要按时间落到对应段落，所以先拿条目再渲染。
+    entries, shot_count, warnings = _build_shot_entries(
         input_mode=input_mode,
         duration_seconds=duration,
         simple_description=simple_description,
@@ -678,13 +1147,20 @@ def build_base_chinese_prompt(
         shot_2=shot_2,
         shot_3_start=shot_3_start,
         shot_3=shot_3,
-        free_prompt=free_prompt,
         shots=shots,
         global_text=global_prompt_text,
     )
-    if input_mode == "自由提示词":
-        return ChinesePromptResult(body, mode, input_mode, "原样放行", 0)
-
+    # 台词与画面可见文字：基础模式与多参模式共用这一层（官方 §5.4／§5.5）。
+    # 基础模式没有参考包，就没有 <Subject N>：说话人身份用主体名（用户自己起的）。
+    items = _compile_speech_items(
+        dialogue=dialogue,
+        visible_text=visible_text,
+        subject_token_by_name={},
+        speaker_ids=speaker_ids,
+        duration_seconds=duration,
+        segment_starts=[start for start, _ in entries],
+    )
+    body = _render_shot_entries(_apply_body_items(entries, items))
     body = _compile_narration_shortcuts(body)
     body = _append_constraints(body, constraints)
     # 留空＝这一段输出 N/A：界面两个文本框口径统一，用户不写就不写。
@@ -1008,6 +1484,9 @@ def build_ref_chinese_prompt(
     shots: Sequence[tuple[float, str]] | None = None,
     subjects: Any = None,
     global_prompt_text: str = "",
+    dialogue: Any = None,
+    visible_text: Any = None,
+    speaker_ids: Any = None,
 ) -> ChinesePromptResult:
     """Build the six-section Chinese Ref2VA structure from connected assets."""
 
@@ -1024,21 +1503,40 @@ def build_ref_chinese_prompt(
     global_compiled, global_aliases = _compile_global_prompt(
         global_prompt_text, material_aliases, subject_aliases
     )
-    body, shot_count, warnings = _build_shot_body(
-        input_mode=input_mode,
-        duration_seconds=duration,
-        simple_description=simple_description,
-        shot_1=shot_1,
-        shot_2_start=shot_2_start,
-        shot_2=shot_2,
-        shot_3_start=shot_3_start,
-        shot_3=shot_3,
-        free_prompt=free_prompt,
-        shots=shots,
-        global_text=global_compiled,
-    )
+    if input_mode == "自由提示词":
+        entries: list[tuple[float, str]] | None = None
+        body, shot_count, warnings = _build_shot_body(
+            input_mode=input_mode,
+            duration_seconds=duration,
+            simple_description=simple_description,
+            shot_1=shot_1,
+            shot_2_start=shot_2_start,
+            shot_2=shot_2,
+            shot_3_start=shot_3_start,
+            shot_3=shot_3,
+            free_prompt=free_prompt,
+            shots=shots,
+            global_text=global_compiled,
+        )
+    else:
+        # 条目化：台词与画面可见文字要按时间落到对应段落，所以先拿条目再渲染。
+        entries, shot_count, warnings = _build_shot_entries(
+            input_mode=input_mode,
+            duration_seconds=duration,
+            simple_description=simple_description,
+            shot_1=shot_1,
+            shot_2_start=shot_2_start,
+            shot_2=shot_2,
+            shot_3_start=shot_3_start,
+            shot_3=shot_3,
+            shots=shots,
+            global_text=global_compiled,
+        )
+        body = _render_shot_entries(entries)
     alias_to_token = merged_aliases
     picture_roles: Mapping[str, str] = pack.get("picture_roles", {})
+    picture_retentions: Mapping[str, str] = pack.get("picture_retentions", {})
+    picture_retention_explicit = set(pack.get("picture_retention_explicit") or ())
     token_to_alias: Mapping[str, str] = pack.get("token_to_alias", {})
     video_roles: Mapping[str, str] = pack.get("video_roles", {})
     video_retentions: Mapping[str, str] = pack.get("video_retentions", {})
@@ -1061,6 +1559,27 @@ def build_ref_chinese_prompt(
         subject_index += 1
         picture_to_subject[token] = f"<Subject {subject_index}>"
 
+    # 主体名 ↔ <Subject N>：说话人写身份短语与跨镜编号都要用。
+    subject_name_by_token = {
+        str(record.get("token") or ""): str(record.get("name") or "")
+        for record in subject_records
+    }
+    # 台词与画面可见文字：与基础模式共用同一层（官方 §5.4／§5.5）。
+    if entries is not None:
+        items = _compile_speech_items(
+            dialogue=dialogue,
+            visible_text=visible_text,
+            subject_token_by_name={
+                name: token for token, name in subject_name_by_token.items() if name
+            },
+            speaker_ids=speaker_ids,
+            duration_seconds=duration,
+            segment_starts=[start for start, _ in entries],
+        )
+        if items:
+            entries = _apply_body_items(entries, items)
+            body = _render_shot_entries(entries)
+
     narration_body = _compile_narration_shortcuts(body)
     dialogue_body, director_audio_bindings, speaker_by_subject, dialogue_aliases = (
         _compile_ref_dialogue_shortcuts(
@@ -1068,6 +1587,8 @@ def build_ref_chinese_prompt(
             alias_to_token=alias_to_token,
             subject_alias_to_token=subject_aliases,
             picture_to_subject=picture_to_subject,
+            subject_name_by_token=subject_name_by_token,
+            speaker_ids=speaker_ids,
         )
     )
     # A relationship authored next to the actual line is more precise than a
@@ -1144,18 +1665,28 @@ def build_ref_chinese_prompt(
         if not token:
             continue
         marker = str(record.get("retention") or "partially_preserved")
-        detail = str(record.get("retention_detail") or "")
+        # 说明句必须跟着标记走：用户在「视觉保留」里改了档位，解释不能还写着旧档
+        # （提示词不许撒谎）。
+        detail = VISUAL_RETENTION_DETAILS.get(
+            marker, str(record.get("retention_detail") or "")
+        )
         numbers = _subject_appearances(compiled_body, token)
         shown = _shot_appearances(numbers) if numbers else appearances
         retention.append(f"{token} (appears in {shown}): {marker} - {detail}.")
     for token, role in picture_roles.items():
-        if not role:
-            # 没有标注用途的素材：不产生定义句，也不产生保留句。
+        explicit = token in picture_retention_explicit
+        if not role and not explicit:
+            # 没有标注用途、用户也没选档位：不产生定义句，也不产生保留句。
+            # （用户选过档位 → 要写保留行：官方 §6.5 的例句里 <Picture N> 就有保留行。）
             continue
         if token in bound_pictures:
             # 已绑给主体的图由主体保留句覆盖（官方 §2.2）。
             continue
         marker, detail = picture_retention_for(role)
+        stored = str(picture_retentions.get(token) or "")
+        if stored in VISUAL_RETENTION_MARKERS and stored != marker:
+            marker = stored
+        detail = VISUAL_RETENTION_DETAILS.get(marker, detail)
         if token in picture_to_subject:
             subject = picture_to_subject[token]
             retention.append(
@@ -1168,6 +1699,8 @@ def build_ref_chinese_prompt(
         stored = str(video_retentions.get(token) or "")
         if stored in VISUAL_RETENTION_MARKERS and stored != marker:
             marker = stored
+        # 同音频侧：标记改了，说明句要跟着走。
+        detail = VISUAL_RETENTION_DETAILS.get(marker, detail)
         retention.append(f"{token}: {marker} - {detail}.")
     for token, role in audio_roles.items():
         source = str(audio_sources.get(token) or "standalone")
@@ -1407,6 +1940,9 @@ def build_balanced_chinese_prompt(
     camera_focus: str = "",
     subjects: Any = None,
     global_prompt_text: str = "",
+    dialogue: Any = None,
+    visible_text: Any = None,
+    speaker_ids: Any = None,
 ) -> ChinesePromptResult:
     """Balanced public UI for all five modes without translation or an API."""
 
@@ -1481,6 +2017,10 @@ def build_balanced_chinese_prompt(
             description += f"\nDirector note: {supplement}"
         kwargs = {**common, "input_mode": "简单描述（推荐）", "simple_description": description}
 
+    # 台词与画面可见文字：基础模式与多参模式共用这一层（官方 §5.4／§5.5）。
+    kwargs["dialogue"] = dialogue
+    kwargs["visible_text"] = visible_text
+    kwargs["speaker_ids"] = speaker_ids
     if mode == "Ref2VA":
         if reference_pack is None:
             raise ValueError("Ref2VA需要连接H3SD全参考素材包")

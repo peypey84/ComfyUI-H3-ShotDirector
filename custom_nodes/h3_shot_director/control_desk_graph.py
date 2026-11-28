@@ -19,6 +19,7 @@ from typing import Any, Mapping
 from comfy_execution.graph_utils import GraphBuilder
 
 from .control_desk_continuity import resolve_output_video_path
+from .control_desk_dialogue import dialogue_context
 from .control_desk_prompt import INPUT_STYLE_TO_MODE, build_director_inputs
 from .control_desk_state import (
     CONTINUITY_SOURCE_CONTEXT,
@@ -492,7 +493,10 @@ def _build_shot(
         **({"reference_pack": reference_pack} if reference_pack is not None else {}),
     )
 
-    director_inputs: dict[str, Any] = build_director_inputs(entry, config)
+    # 说话人编号：全片一次分配、每镜复用（官方要求同一说话人跨镜头同一个 ID）。
+    director_inputs: dict[str, Any] = build_director_inputs(
+        entry, config, dialogue_context(plan, int(entry.get("index") or 0))
+    )
     if mode == "Ref2VA":
         director_inputs["reference_pack"] = reference_pack
         director_inputs["n_grid"] = str(camera.get("n_grid") or "不使用N宫格")

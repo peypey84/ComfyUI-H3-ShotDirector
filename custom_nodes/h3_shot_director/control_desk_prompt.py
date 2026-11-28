@@ -19,17 +19,27 @@ import json
 import re
 from typing import Any, Mapping
 
+from .control_desk_dialogue import dialogue_context, enrich_dialogue, speaker_table
 from .control_desk_state import AUDIO_MODE_SOURCE, resolve_control_desk_plan
 from .h3_five_mode_core import build_balanced_chinese_prompt
 from .h3_reference_pack import build_reference_pack
 
 
-#: 分镜的「创作方式」→ 导演台的「创作方式」。
+#: 分镜的「创作方式」→ 导演台的「创作方式」。**工作台不再消费这一张表**
+#: （下拉已删除），保留它只为老工作流与导演包往返不报错。
 INPUT_STYLE_TO_MODE = {
     "natural": "标准导演（推荐）",
     "timeline": "时间轴分镜",
     "passthrough": "高级直通（原样使用）",
 }
+
+#: 工作台的创作方式：**只保留时间轴模式**。
+#:
+#: 三档不是官方参数（官方只有一种沿时间轴展开的正文结构）；在工作台里
+#: 「自然描述」与「时间轴分镜」产出**逐字节相同**，只有「高级直通」真正起作用 ——
+#: 而它会静默丢掉段名、指令段、全局提示词、禁止项、声景与配乐。
+#: 「形态」由分行提示词的**行数**涌现：一行＝单段描述，多行＝切镜结构。
+WORKBENCH_INPUT_MODE = "时间轴分镜"
 
 
 #: 预览里逐段展示的字段顺序。
@@ -48,6 +58,7 @@ SECTION_ORDER = (
 def build_director_inputs(
     entry: Mapping[str, Any],
     config: Mapping[str, Any],
+    context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """返回这一镜的导演台输入。
 
@@ -93,9 +104,8 @@ def build_director_inputs(
 
     inputs: dict[str, Any] = {
         "duration_seconds": float(config["duration_seconds"]),
-        "input_mode": INPUT_STYLE_TO_MODE.get(
-            str(entry.get("input_style") or "natural"), "标准导演（推荐）"
-        ),
+        # 一律走时间轴模式：工作台不再暴露「创作方式」，形态由行数涌现。
+        "input_mode": WORKBENCH_INPUT_MODE,
         "content": str(entry.get("prompt_text") or ""),
         "overall_soundscape": soundscape,
         "non_diegetic_music": music,
@@ -110,6 +120,17 @@ def build_director_inputs(
         "subjects": json.dumps(list(entry.get("subjects") or []), ensure_ascii=False),
         # 全局提示词单独传：内核用**素材**别名表编译它（全局段不能 @主体）。
         "global_prompt_text": str(config.get("global_prompt_text") or ""),
+        # 台词与画面可见文字（官方 §5.4／§5.5）：说话人编号由系统分配（全片一次）。
+        "dialogue": json.dumps(
+            enrich_dialogue(entry.get("dialogue") or {}, context or {}),
+            ensure_ascii=False,
+        ),
+        "visible_text": json.dumps(
+            list(entry.get("visible_text") or []), ensure_ascii=False
+        ),
+        "speaker_ids": json.dumps(
+            dict((context or {}).get("speaker_ids") or {}), ensure_ascii=False
+        ),
     }
     if str(entry.get("mode") or "Ref2VA") != "Ref2VA":
         # 主体只属于多参模式：基础模式的节点没有这个输入口。
@@ -295,7 +316,9 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
 
     config = entry.get("config") or {}
     mode = str(entry.get("mode") or "Ref2VA")
-    director_inputs = build_director_inputs(entry, config)
+    # 说话人编号：全片一次分配（官方要求同一说话人跨镜头保持同一个 ID）。
+    context = dialogue_context(plan, wanted)
+    director_inputs = build_director_inputs(entry, config, context)
 
     global_text = str(config.get("global_prompt_text") or "")
     shot_text = str(entry.get("prompt_text") or "")
@@ -392,6 +415,12 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
                 f"指定的主参考「{requested}」不可用（对应素材未启用或不存在），已忽略；"
                 "本镜不锁定主参考，各路参考声音按素材角色参与。"
             )
+    # 老项目的一次性告警：原来是「原样直通」，现已按官方结构输出（原文仍在）。
+    if str(entry.get("input_style") or "") == "passthrough":
+        warnings.append(
+            "这一镜原来是「原样直通（高级）」，现已按官方三段／六段结构输出；"
+            "提示词原文一直保留在分行提示词里，没有丢失。"
+        )
     # 对齐指令行里要写「最后一镜的编号」，从正文里的 [Shot N] 取。
     shot_numbers = [int(item) for item in re.findall(r"\[Shot (\d+)\]", prompt or "")]
     shot_count = max(shot_numbers) if shot_numbers else 1
@@ -405,6 +434,8 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
         "sections": sections,
         "h3_sections": h3_sections,
         "token_map": token_map,
+        # 只读的说话人编号表（官方要求 ID 跨镜稳定，界面给用户核对用，不可编辑）。
+        "speaker_table": speaker_table(plan),
         "alignment": _alignment_line(mode, float(config.get("duration_seconds") or 0), shot_count),
         "prompt": prompt,
         "warnings": list(warnings) + merge_warnings,
@@ -419,6 +450,7 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
 __all__ = [
     "INPUT_STYLE_TO_MODE",
     "SECTION_ORDER",
+    "WORKBENCH_INPUT_MODE",
     "build_director_inputs",
     "preview_shot_prompt",
 ]

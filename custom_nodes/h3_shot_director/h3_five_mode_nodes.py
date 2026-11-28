@@ -757,6 +757,10 @@ def _balanced_prompt_inputs(mode: str):
             display_name="创作方式",
             options=list(BALANCED_INPUT_MODES),
             default=BALANCED_INPUT_MODES[0],
+            tooltip=(
+                "填了「分行提示词」就按行走；创作方式只在没填行时生效。"
+                "工作台（镜导台）不再暴露这一项，一律走时间轴模式。"
+            ),
         ),
         io.String.Input(
             "content",
@@ -840,6 +844,33 @@ def _balanced_prompt_inputs(mode: str):
             multiline=True,
             default="",
             placeholder="全局提示词只能 @素材；主体名请写进分镜提示词里用。",
+        ),
+        io.String.Input(
+            "dialogue",
+            display_name="台词（工作台自动连接）",
+            multiline=True,
+            default="",
+            advanced=True,
+            socketless=True,
+            tooltip="逐镜结构化台词（官方 §5.4／§5.5）。由工作台生成，手填可留空。",
+        ),
+        io.String.Input(
+            "visible_text",
+            display_name="画面可见文字（工作台自动连接）",
+            multiline=True,
+            default="",
+            advanced=True,
+            socketless=True,
+            tooltip="画面上真实可见的文字（招牌／字幕／霓虹字），由工作台生成。",
+        ),
+        io.String.Input(
+            "speaker_ids",
+            display_name="说话人编号表（工作台自动连接）",
+            multiline=True,
+            default="",
+            advanced=True,
+            socketless=True,
+            tooltip="全片说话人编号：官方要求同一说话人跨镜头保持同一个 (Sx)，所以编号一次分配、全片复用。",
         ),
     ]
     if mode == "Ref2VA":

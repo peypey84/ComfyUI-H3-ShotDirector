@@ -43,11 +43,13 @@ from .control_desk_state import (
     resolve_control_desk_plan,
     resolve_shot_config,
 )
+from .h3_official_vocab import normalise_retention_marker
 from .h3_reference_pack import (
     ROLE_AMBIENT,
     ROLE_BACKGROUND,
     ROLE_CHARACTER,
     ROLE_NONE,
+    alias_key,
 )
 from .core import migrate_camera_choices
 
@@ -56,6 +58,14 @@ PACK_FORMAT = "h3sd-director-pack"
 PACK_VERSION = 1
 PACK_SCHEMA = "h3sd-director-pack/1.0"
 THIRD_PARTY_FORMAT = "minimax-h3-director-pack"
+
+#: 逐镜时长的兜底值：包里没写时长时按状态层的默认时长算
+#: （台词与画面可见文字的时间边界要用它，见 ``_group_duration``）。
+DEFAULT_SHOT_SECONDS = 5.0
+
+#: 时间比较用的容差（秒）。秒数保留 3 位小数，比对时留一点余量，
+#: 免得 0.1+0.2 这种浮点误差被判成「越界」。
+_EPS = 1e-6
 
 #: 官方六段结构（导出时按这些标题拆回去）。
 SECTION_KEYS = (
@@ -130,6 +140,17 @@ def _text(value: Any, default: str = "") -> str:
 
 def _json_bytes(payload: Any) -> bytes:
     return json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _seconds(value: Any) -> float | None:
+    """任意值 → 秒数；缺省（或不是数字）时返回 ``None``（＝还没定）。"""
+
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _safe_zip_name(name: str) -> bool:
@@ -416,15 +437,18 @@ def _export_subjects(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
             for pool_id in (subject.get("pool_ids") or [])
             if str(pool_id or "").strip()
         ]
-        result.append(
-            {
-                "id": str(subject.get("id") or f"s{index}"),
-                "name": str(subject.get("name") or ""),
-                "category": str(subject.get("category") or DEFAULT_SUBJECT_CATEGORY),
-                "description": str(subject.get("description") or ""),
-                "pool_ids": pool_ids,
-            }
-        )
+        entry = {
+            "id": str(subject.get("id") or f"s{index}"),
+            "name": str(subject.get("name") or ""),
+            "category": str(subject.get("category") or DEFAULT_SUBJECT_CATEGORY),
+            "description": str(subject.get("description") or ""),
+            "pool_ids": pool_ids,
+        }
+        # 视觉保留四档：非空才导出（空串＝按主体类目自动推导，导出端不写）。
+        retention = normalise_retention_marker(subject.get("retention"), "visual")
+        if retention:
+            entry["retention"] = retention
+        result.append(entry)
     return result
 
 
@@ -459,6 +483,8 @@ def _import_subjects(
                     "category": str(item.get("category") or DEFAULT_SUBJECT_CATEGORY),
                     "description": str(item.get("description") or ""),
                     "pool_ids": pool_ids,
+                    # 视觉保留四档：不在官方四档内 → 清空（照 audio_markers 的做法）。
+                    "retention": normalise_retention_marker(item.get("retention"), "visual"),
                 }
             )
         return subjects
@@ -479,6 +505,8 @@ def _import_subjects(
                     "category": category,
                     "description": str(usage_tweaks.get(str(source_id)) or ""),
                     "pool_ids": [pool_id],
+                    # 旧包没有保留标记这一项：按类目自动推导（空串）。
+                    "retention": "",
                 }
             )
     return subjects
@@ -495,6 +523,96 @@ def _export_usage_tweaks(shot: Mapping[str, Any]) -> dict[str, str]:
         for key, value in tweaks.items()
         if str(key or "").strip() and str(value or "").strip()
     }
+
+
+def _export_dialogue(shot: Mapping[str, Any]) -> dict[str, Any]:
+    """导出本镜台词块。
+
+    只导**本镜自己的**台词（不含全局）。说话人绑的主体导出成**主体名**
+    （不是 `<Subject N>`）——编号是逐镜算的，跨机导入后可能对不上，
+    主体名才稳定（导入端按名字认回本机主体）。
+    """
+
+    dialogue = shot.get("dialogue")
+    if not isinstance(dialogue, Mapping):
+        return {}
+    speakers: list[dict[str, Any]] = []
+    for speaker in dialogue.get("speakers") or []:
+        if not isinstance(speaker, Mapping):
+            continue
+        lines: list[dict[str, Any]] = []
+        for line in speaker.get("lines") or []:
+            if not isinstance(line, Mapping):
+                continue
+            start = _seconds(line.get("start"))
+            end = _seconds(line.get("end"))
+            lines.append(
+                {
+                    "start": None if start is None else round(start, 3),
+                    "end": None if end is None else round(end, 3),
+                    "text": str(line.get("text") or ""),
+                    "kind": str(line.get("kind") or "dialogue"),
+                }
+            )
+        speakers.append(
+            {
+                "name": str(speaker.get("name") or ""),
+                "subject": str(speaker.get("subject") or ""),
+                "voice": str(speaker.get("voice") or ""),
+                "emotion": str(speaker.get("emotion") or ""),
+                "accent": str(speaker.get("accent") or ""),
+                "lines": lines,
+            }
+        )
+    return {
+        "enabled": bool(dialogue.get("enabled")),
+        "language": str(dialogue.get("language") or "Auto"),
+        "lip_sync": str(dialogue.get("lip_sync") or ""),
+        "continuity": str(dialogue.get("continuity") or ""),
+        "speakers": speakers,
+    }
+
+
+def _export_visible_text(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """导出「画面可见文字」列表（招牌／字幕／霓虹字，原样不翻译）。"""
+
+    raw = shot.get("visible_text")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    items: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        start = _seconds(entry.get("start"))
+        end = _seconds(entry.get("end"))
+        items.append(
+            {
+                "start": None if start is None else round(start, 3),
+                "end": None if end is None else round(end, 3),
+                "text": str(entry.get("text") or ""),
+                "context": str(entry.get("context") or ""),
+            }
+        )
+    return items
+
+
+def _export_visual_markers(shot: Mapping[str, Any]) -> dict[str, str]:
+    """导出「视觉保留四档」覆盖。
+
+    键是**素材池 id**，与 `references[].material` / `subjects[].pool_ids`
+    同一个命名空间——导入时按源 id 换成本机新分配的池 id，跨机才对得上。
+    """
+
+    raw = shot.get("visual_markers")
+    if not isinstance(raw, Mapping):
+        return {}
+    markers: dict[str, str] = {}
+    for key, value in raw.items():
+        pool_id = str(key or "").strip()
+        marker = normalise_retention_marker(value, "visual")
+        if pool_id and marker:
+            markers[pool_id] = marker
+    return markers
 
 
 def _export_continuity(shot: Mapping[str, Any]) -> dict[str, Any]:
@@ -547,6 +665,215 @@ def _import_prompt_rows(group: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return rows
+
+
+def _group_duration(group: Mapping[str, Any]) -> float:
+    """包里这一镜的时长（秒）。
+
+    缺省时按状态层的默认时长（5 秒）算——台词与画面可见文字的时间边界要用它。
+    """
+
+    raw = group.get("duration_seconds")
+    if raw in (None, ""):
+        raw = group.get("durationSec")
+    try:
+        value = float(raw) if raw else 0.0
+    except (TypeError, ValueError):
+        value = 0.0
+    return value if value > 0 else DEFAULT_SHOT_SECONDS
+
+
+def _check_time_window(
+    index: int,
+    label: str,
+    start: float,
+    end: float | None,
+    duration: float,
+) -> None:
+    """台词与画面可见文字的时间必须落在本镜时长内。
+
+    越界**直接报错**：与分行提示词同一口径——用户填错了必须让用户看见，
+    不能悄悄改成合法值（否则用户以为自己填的是 8 秒、实际跑的是 5 秒）。
+    """
+
+    if not (-_EPS <= start <= duration + _EPS):
+        raise ValueError(
+            f"镜头{index} 的{label}起始秒 {start:g} 超出本镜时长（0–{duration:g} 秒）"
+        )
+    if end is None:
+        return
+    if not (-_EPS <= end <= duration + _EPS):
+        raise ValueError(
+            f"镜头{index} 的{label}结束秒 {end:g} 超出本镜时长（0–{duration:g} 秒）"
+        )
+    if start >= end - _EPS:
+        raise ValueError(
+            f"镜头{index} 的{label}起始秒 {start:g} 不小于结束秒 {end:g}"
+        )
+
+
+def _import_dialogue(
+    group: Mapping[str, Any],
+    shot: Mapping[str, Any],
+    index: int,
+    duration: float,
+    report: dict[str, Any],
+) -> dict[str, Any] | None:
+    """从导演包读回本镜台词。
+
+    * 老包没有 `dialogue` → 返回 `None`（调用方保持状态层的默认块，零迁移、不报错）；
+    * 说话人绑的主体是**主体名**：按名字认回本镜主体；认不到就**降级**成未绑主体
+      说话人（保留 `name`、清空 `subject`）并在报告里记一条——
+      跨机主体名不同是常态，不该阻断导入；
+    * 台词时间必须落在本镜时长内：越界直接报错（与 `prompt_rows` 同一口径）。
+    """
+
+    raw = group.get("dialogue")
+    if not isinstance(raw, Mapping):
+        return None
+
+    # 本镜主体名 → 主体名（规范化后匹配：`女主角` 与 `女主角 ` 认成同一个）。
+    local_names: dict[str, str] = {}
+    for subject in shot.get("subjects") or []:
+        if not isinstance(subject, Mapping):
+            continue
+        name = str(subject.get("name") or "").strip()
+        key = alias_key(name)
+        if name and key and key not in local_names:
+            local_names[key] = name
+
+    speakers: list[dict[str, Any]] = []
+    for order, speaker in enumerate(raw.get("speakers") or [], start=1):
+        if not isinstance(speaker, Mapping):
+            continue
+        speaker_name = str(speaker.get("name") or "").strip()
+        subject_name = str(speaker.get("subject") or "").strip()
+        bound = ""
+        if subject_name:
+            matched = local_names.get(alias_key(subject_name), "")
+            if matched:
+                bound = matched
+            else:
+                report["skipped"].append(
+                    f"镜头{index}：第 {order} 位说话人绑的主体「{subject_name}」"
+                    "在本镜找不到同名主体，已按未绑主体处理"
+                )
+        label = f"第 {order} 位说话人"
+        if speaker_name:
+            label += f"「{speaker_name}」"
+        lines: list[dict[str, Any]] = []
+        for line_order, line in enumerate(speaker.get("lines") or [], start=1):
+            if not isinstance(line, Mapping):
+                continue
+            start = _seconds(line.get("start"))
+            end = _seconds(line.get("end"))
+            start = 0.0 if start is None else start
+            _check_time_window(
+                index,
+                f"{label}的第 {line_order} 句台词",
+                start,
+                end,
+                duration,
+            )
+            lines.append(
+                {
+                    "start": round(start, 3),
+                    "end": None if end is None else round(end, 3),
+                    "text": str(line.get("text") or ""),
+                    "kind": str(line.get("kind") or "dialogue"),
+                }
+            )
+        speakers.append(
+            {
+                "name": speaker_name,
+                "subject": bound,
+                "voice": str(speaker.get("voice") or ""),
+                "emotion": str(speaker.get("emotion") or ""),
+                "accent": str(speaker.get("accent") or ""),
+                "lines": lines,
+            }
+        )
+    return {
+        "enabled": bool(raw.get("enabled")),
+        "language": str(raw.get("language") or "Auto"),
+        "lip_sync": str(raw.get("lip_sync") or ""),
+        "continuity": str(raw.get("continuity") or ""),
+        "speakers": speakers,
+    }
+
+
+def _import_visible_text(
+    group: Mapping[str, Any],
+    index: int,
+    duration: float,
+    report: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """从导演包读回「画面可见文字」。
+
+    老包没有这个键 → 空列表（零迁移）。`text` 为空的条目**丢弃**并在报告里
+    记一条——空的可见文字没有意义（官方要求用英文双引号包住真实可见的字）。
+    """
+
+    raw = group.get("visible_text")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    items: list[dict[str, Any]] = []
+    for order, entry in enumerate(raw, start=1):
+        if not isinstance(entry, Mapping):
+            continue
+        text = str(entry.get("text") or "")
+        if not text.strip():
+            report["skipped"].append(
+                f"镜头{index}：第 {order} 条画面可见文字是空的，已丢弃"
+            )
+            continue
+        start = _seconds(entry.get("start"))
+        end = _seconds(entry.get("end"))
+        start = 0.0 if start is None else start
+        _check_time_window(index, f"第 {order} 条画面可见文字", start, end, duration)
+        items.append(
+            {
+                "start": round(start, 3),
+                "end": None if end is None else round(end, 3),
+                "text": text,
+                "context": str(entry.get("context") or ""),
+            }
+        )
+    return items
+
+
+def _import_visual_markers(
+    group: Mapping[str, Any],
+    index: int,
+    material_map: Mapping[str, str],
+    report: dict[str, Any],
+) -> dict[str, str]:
+    """从导演包读回「视觉保留四档」覆盖。
+
+    键是**源素材 id**：按 `material_map` 换成本机新分配的池 id。
+    值不在官方四档内 → 清空（照音频 `audio_markers` 的既有做法）。
+    """
+
+    raw = group.get("visual_markers")
+    if not isinstance(raw, Mapping):
+        return {}
+    markers: dict[str, str] = {}
+    for key, value in raw.items():
+        marker = normalise_retention_marker(value, "visual")
+        if not marker:
+            continue
+        source_id = str(key or "").strip()
+        if not source_id:
+            continue
+        pool_id = material_map.get(source_id, "")
+        if not pool_id:
+            report["skipped"].append(
+                f"镜头{index}：视觉保留标记引用的素材「{source_id}」"
+                "不在本镜的参考素材里，已丢弃"
+            )
+            continue
+        markers[pool_id] = marker
+    return markers
 
 
 # --------------------------------------------------------------------------- #
@@ -676,6 +1003,11 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                 "prompt_raw": prompt_text,
                 "prompt_rows": _export_prompt_rows(shot),
                 "subjects": _export_subjects(shot),
+                # 台词与画面文字：只导本镜自己的（不含全局）。
+                "dialogue": _export_dialogue(shot),
+                "visible_text": _export_visible_text(shot),
+                # 视觉保留四档：键是素材池 id（与 references[].material 同一个命名空间）。
+                "visual_markers": _export_visual_markers(shot),
                 "camera": {
                     "shot_size": str((shot.get("camera") or {}).get("shot_size") or "自动/未指定"),
                     "movement": str((shot.get("camera") or {}).get("movement") or "自动/未指定"),
@@ -1357,6 +1689,14 @@ def _import_groups(
                 material_map.get(str(source_id), str(source_id)): str(text)
                 for source_id, text in shot["usage_tweaks"].items()
             }
+        # 台词与画面文字：台词要按**主体名**认回本镜主体（认不到就降级 + 报告一条），
+        # 时间越界直接报错（与 prompt_rows 同一口径）。
+        duration = _group_duration(group)
+        dialogue = _import_dialogue(group, shot, index, duration, report)
+        if dialogue is not None:
+            shot["dialogue"] = dialogue
+        shot["visible_text"] = _import_visible_text(group, index, duration, report)
+        shot["visual_markers"] = _import_visual_markers(group, index, material_map, report)
         # 绑定顺序：公共素材在前，组内素材按包里的原始编号往后。
         shot["_pending_order"] = list(shared_pool_ids) + list(group_pool_ids)
         shots.append(shot)

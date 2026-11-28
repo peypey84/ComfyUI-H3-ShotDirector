@@ -1,8 +1,8 @@
 """导演包：导出 → 导入的往返一致性。
 
-本轮新增的字段（分行提示词、运镜焦点、素材微调、段间引导参数、声音模式）
-必须**逐字段**跟着包走：导出时写进去，导入时映射回 state，
-否则「把项目发给同事」这件事就只传了一半。
+本轮新增的字段（分行提示词、运镜焦点、素材微调、段间引导参数、声音模式、
+台词与画面可见文字、视觉保留四档）必须**逐字段**跟着包走：导出时写进去，
+导入时映射回 state，否则「把项目发给同事」这件事就只传了一半。
 
 「镜头模式 × 衔接方式」的冲突也按同一套口径处理：导出端拦下，
 导入端放行并把冲突逐条写进报告，导入**不改写**镜头模式（模式优先）。
@@ -406,6 +406,191 @@ def test_import_does_not_silently_rewrite_the_mode():
     )
     assert merged["shots"][1]["mode"] == "T2VA", "导入不许把镜头模式改写成衔接方式锁定的值"
     assert report["conflicts"], "不静默改写就要把冲突报出来"
+
+
+# --------------------------------------------------------------------------- #
+# 台词、画面可见文字、视觉保留
+# --------------------------------------------------------------------------- #
+def _dialogue_state() -> dict:
+    """一镜带台词、画面可见文字、视觉保留覆盖（跨机往返的夹具）。"""
+
+    relative = _make_input_file()
+    return {
+        "schema": st.CONTROL_DESK_SCHEMA,
+        "project": {"name": "短片"},
+        "globals": {"prompt_text": "统一画风", "duration_seconds": 5},
+        "materials": {
+            "pool": [
+                {"id": "m1", "kind": "image", "filename": relative, "alias": "@主角"},
+            ]
+        },
+        "shots": [
+            {
+                "id": "shot-1",
+                "title": "镜头1",
+                "mode": "Ref2VA",
+                "prompt_rows": [{"start": 0.0, "end": 5.0, "text": "开场"}],
+                "subjects": [
+                    {
+                        "id": "s1",
+                        "name": "女主角",
+                        "category": "people_animals_objects",
+                        "description": "戴墨镜",
+                        "pool_ids": ["m1"],
+                        "retention": "fully_preserved",
+                    }
+                ],
+                "dialogue": {
+                    "enabled": True,
+                    "language": "Chinese",
+                    "lip_sync": "自然同步（推荐）",
+                    "continuity": "continues seamlessly across the cut",
+                    "speakers": [
+                        {
+                            "name": "女主角",
+                            "subject": "女主角",
+                            "voice": "自动匹配角色",
+                            "emotion": "自然",
+                            "accent": "",
+                            "lines": [
+                                {"start": 0.0, "end": 2.5, "text": "你终于来了。", "kind": "dialogue"},
+                                {"start": 2.5, "end": 4.0, "text": "外面下雨了。", "kind": "narration"},
+                            ],
+                        }
+                    ],
+                },
+                "visible_text": [
+                    {
+                        "start": 0.0,
+                        "end": 5.0,
+                        "text": "营业中",
+                        "context": "A red neon sign above the doorway",
+                    }
+                ],
+                "visual_markers": {"m1": "fully_preserved"},
+                "assets": {"images": [{"pool_id": "m1", "enabled": True}]},
+                "continuity": {"mode": "独立分镜"},
+            }
+        ],
+    }
+
+
+def test_round_trip_keeps_the_dialogue():
+    """台词块逐字段跟着包走：类型、时间、绑的主体都不能丢。"""
+
+    state = st.parse_control_desk_state(_dialogue_state())
+    payload, report = pack.export_pack(state, "短片")
+    assert report["ok"], report
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["dialogue"] == state["shots"][0]["dialogue"]
+
+
+def test_round_trip_keeps_the_visible_text():
+    """画面可见文字逐字段跟着包走（原文不翻译、英文描述一起带走）。"""
+
+    state = st.parse_control_desk_state(_dialogue_state())
+    payload, _report = pack.export_pack(state, "短片")
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["visible_text"] == state["shots"][0]["visible_text"]
+
+
+def test_round_trip_keeps_the_visual_markers():
+    """视觉保留四档按素材池 id 存：往返后键仍是本机素材池 id。"""
+
+    state = st.parse_control_desk_state(_dialogue_state())
+    payload, _report = pack.export_pack(state, "短片")
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["visual_markers"] == {"m1": "fully_preserved"}
+
+
+def test_round_trip_keeps_the_subject_retention():
+    """主体自带的视觉保留四档也要跟着包走。"""
+
+    state = st.parse_control_desk_state(_dialogue_state())
+    payload, _report = pack.export_pack(state, "短片")
+    merged, _import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["subjects"][0]["retention"] == "fully_preserved"
+
+
+def test_exported_group_carries_the_dialogue_fields():
+    """包里的 group.json 必须带上这几个字段（说话人绑的是主体名，不是编号）。"""
+
+    import io
+    import json
+    import zipfile
+
+    state = st.parse_control_desk_state(_dialogue_state())
+    payload, _report = pack.export_pack(state, "短片")
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        group = json.loads(archive.read("asset_groups/01/group.json").decode("utf-8"))
+    assert group["dialogue"]["speakers"][0]["subject"] == "女主角"
+    assert group["dialogue"]["speakers"][0]["lines"][0] == {
+        "start": 0.0,
+        "end": 2.5,
+        "text": "你终于来了。",
+        "kind": "dialogue",
+    }
+    assert group["visible_text"][0]["text"] == "营业中"
+    assert group["visual_markers"] == {"m1": "fully_preserved"}
+    assert group["subjects"][0]["retention"] == "fully_preserved"
+
+
+def test_import_keeps_the_dialogue_when_the_subject_is_unknown():
+    """跨机：主体名在目标机认不到 → 导入不报错，台词仍在，主体降级、名称保留。"""
+
+    payload = _export(_dialogue_state())
+
+    def rename_subject(group: dict) -> dict:
+        # 目标机上的主体换了名字：包里说话人绑的还是旧名字。
+        group["subjects"][0]["name"] = "女主角乙"
+        return group
+
+    payload = _rewrite_group(payload, 1, rename_subject)
+    merged, import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    speaker = merged["shots"][0]["dialogue"]["speakers"][0]
+    assert speaker["subject"] == ""
+    assert speaker["name"] == "女主角"
+    assert [line["text"] for line in speaker["lines"]] == ["你终于来了。", "外面下雨了。"]
+    # 认不到主体只是降级，不阻断导入：报告里记一条。
+    assert any("找不到同名主体" in text for text in import_report["skipped"]), import_report["skipped"]
+
+
+def test_import_rejects_a_dialogue_line_out_of_the_shot():
+    """台词时间越界＝用户填错了：直接报错，不能悄悄改成合法值。"""
+
+    payload = _export(_dialogue_state())
+
+    def stretch(group: dict) -> dict:
+        group["dialogue"]["speakers"][0]["lines"][0]["end"] = 8.0
+        return group
+
+    payload = _rewrite_group(payload, 1, stretch)
+    try:
+        pack.import_pack(payload, state=None, overwrite_globals=True)
+    except ValueError as exc:
+        assert "超出本镜时长" in str(exc), exc
+        return
+    raise AssertionError("台词时间越界必须报错，不能悄悄改成合法值")
+
+
+def test_old_pack_without_the_dialogue_imports_cleanly():
+    """老包没有这三个字段：零迁移、不报错。"""
+
+    payload = _export(_dialogue_state())
+
+    def strip(group: dict) -> dict:
+        for key in ("dialogue", "visible_text", "visual_markers"):
+            group.pop(key, None)
+        return group
+
+    payload = _rewrite_group(payload, 1, strip)
+    merged, import_report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    shot = merged["shots"][0]
+    assert shot["dialogue"]["enabled"] is False
+    assert shot["dialogue"]["speakers"] == []
+    assert shot["visible_text"] == []
+    assert shot["visual_markers"] == {}
+    assert import_report["ok"] is True
 
 
 def test_import_reports_a_conflict_whose_root_is_the_global_continuity_mode():

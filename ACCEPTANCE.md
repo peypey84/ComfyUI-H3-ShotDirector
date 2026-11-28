@@ -4049,8 +4049,12 @@ AssertionError: 选完立刻再输入 @，菜单弹不出来了
 ④ 画面可见文字（英文双引号）——三者都属正文结构，延后；
 ⑤ 创作方式 ↔ 台词联动（「创作方式与宫格」抽屉）——等 ② 一起定规则；
 跨切镜音频延续四短语——只下发了词表，控件延后；
-`<cutoff>` / `<scenetrans>`——自造标签，永不恢复；
+`<cutoff>` / `<scenetrans>`——自造标签，永不恢复；**← 2026-11-28 推翻：官方原文里这两个标签都存在，已按官方恢复（见第 46 节）**
 原声多轨混音——先研究可行性（运行期目前只取单轨，官方无口径）。
+> **2026-11-28 跟进（第 46 节）**：②对白·演唱语法、④画面可见文字、跨切镜延续四短语控件、
+> `<cutoff>`/`<scenetrans>` 按官方恢复、⑤创作方式↔台词联动（做法是删掉「创作方式」下拉）
+> ——**这几项本轮已全部做完**；
+> ①画内声音事件与原声多轨混音**仍未做**，仍是遗留项；另新增「画面风格设定取消」一条遗留。
 
 ### 40.5 补丁：素材一变，抽屉当场重绘（同日反馈）
 
@@ -4425,3 +4429,145 @@ D 段逐路 `<Audio N>`、编辑器顶部的原声告警，全部在那一刻算
 2. 展开「其他设定」→ 标题是「其他设定」，里面两格：「禁止项」「额外导演要求」。
 3. 「禁止项」框**是空的**（只有灰色占位提示），框正下方那行小字就是 45.3 的警告。
 4. 填一句自己写的禁止项 → 预览本镜最终提示词，「稳定性约束」段里出现的是你填的那句。
+## 46. 第 46 节：创作方式收敛 + 台词与画面文字整合 + 视觉保留四档（2026-11-28）
+
+### 46.1 这一轮为什么做
+
+两件事叠在一起：
+
+1. **「创作方式」那三档本来就不是官方参数。** 逐条查过源码与官方文档之后确认：
+   工作台里 `natural` 与 `timeline` 两种档产出的提示词**逐字节相同**（只是同一条时间轴管线的两个入口）；
+   真正会改变结果的只有 `passthrough`，而它是**破坏性**的——它会丢掉段名、指令段、全局提示词、
+   禁止项、声景与配乐，等于把用户填的东西默默扔掉。
+2. **「H3台词与声音导演」是一个独立节点，它的设定在工作台里无处可填。**
+   台词、说话人、演唱、跨切镜延续、画面里的可见文字，官方都有明确写法，
+   但工作台此前完全没有入口。
+
+### 46.2 「创作方式」的处理：删掉下拉，只留时间轴
+
+| 项 | 结论 | 落点 |
+|---|---|---|
+| 三档是不是官方参数 | **不是**（官方只有基础模式与全参考模式两套语法） | `docs/官方提示词规范.md` |
+| 工作台内 `natural` vs `timeline` | 产出的提示词**逐字节相同** | — |
+| `passthrough` | 唯一真起作用的档，且**破坏性**（丢段名/指令段/全局提示词/禁止项/声景/配乐） | `control_desk_prompt.py` |
+| 工作台界面 | **删除「创作方式」下拉**，只保留时间轴模式 | `web/h3sd_common.js`（删 `INPUT_STYLES`）、`control_desk_prompt.py`（`WORKBENCH_INPUT_MODE = "时间轴分镜"`） |
+| 画布节点三档 | **保持原样**（内核分支顺序不动），只给 `input_mode` 补 tooltip | `h3_five_mode_nodes.py` |
+| 形态怎么决定 | 由**分行提示词的行数**涌现：1 行＝单段描述，N 行＝时间轴分行 | `control_desk_prompt.py` |
+
+- 老项目里 `input_style` **仍留在状态里**（导演包往返、老包兼容要用），只是界面不再消费它。
+- 老项目里已经是 `passthrough` 的，本轮**弹一次**告警说明它会丢哪些东西；
+  点「知道了」写 `input_style_ack`，之后不再打扰。
+
+### 46.3 台词与画面文字：新抽屉（位置＝分镜提示词之后）
+
+| 格 | 内容 | 落点 |
+|---|---|---|
+| 说话人 | 绑本镜主体（可多个）；没有参考包时用主体名 | `control_desk_dialogue.resolve_speaker_registry()` |
+| 台词类型 | 对白 / 旁白 / 歌词（官方三类） | `DIALOGUE_KINDS` |
+| 语言 | 官方语言标签（`[Chinese]` / `[English]` …） | `DIALOGUE_LANGUAGES` |
+| 声音风格 | 官方短语（calm / clear / youthful …） | `DIALOGUE_VOICE_PHRASES` |
+| 情绪 | 官方短语 | `DIALOGUE_EMOTION_PHRASES` |
+| 口音 | 官方短语（standard Mandarin accent …） | `DIALOGUE_ACCENT_PHRASES` |
+| 口型与声音优先级 | 项目口径四档 | `core.LIP_SYNC_PRIORITIES` |
+| 台词行 | 逐行：起始秒 / 结束秒 / 台词原文 | `shot.dialogue.speakers[].lines[]` |
+| 画面可见文字 | 逐行：起始秒 / 结束秒 / 文字原文 | `shot.visible_text[]` |
+
+**说话人编号 `(S1)` 由系统按真实发声顺序一次分配、全片复用**，界面**不提供** S1/S2 输入框；
+预览区给一张**只读**编号表供用户核对（`preview_shot_prompt()["speaker_table"]`）。
+内联的 `@主体 台词: …` 快捷式与这个抽屉**共用同一份 registry**，两边编号不会打架。
+
+### 46.4 官方句式对照（本机冒烟实测产出）
+
+| 场景 | 实际产出 |
+|---|---|
+| 主体发声 | `女主角 (S1) in a calm clear youthful female voice with a standard Mandarin accent says: <d>[Chinese] 你终于来了.</d>` |
+| 跨切镜（起点段尾） | 段尾追加 `<scenetrans>` |
+| 跨切镜（后续段首） | `<scenetrans> The voice continues seamlessly across the cut.` |
+| 同一人下一镜 | `in the same voice`（不再重复描述音色） |
+| 画面可见文字 | `A red neon sign above the doorway reading "营业中"`（英文双引号包住，原样不译） |
+| 被本镜结尾截断 | 句末写 `<cutoff>`（台词结束秒 ≥ 本镜时长时） |
+
+- `<d>` 里**只放语言标签 + 用户原文**，语言标签后留一个空格。
+- 标点统一到官方基础写法（句末 `.` / `?` / `!`，去波浪号、项目符号、重复装饰标点），
+  但**句子内容逐字保留**。
+- 台词 / 可见文字 / 延续短语共用一条「按时间落段」管线
+  （`_build_shot_entries` → `_apply_body_items` → `_render_shot_entries`），基础模式与 Ref2VA 共用。
+
+### 46.5 视觉保留四档：新抽屉（位置＝声音与配乐**上方**）
+
+| 项 | 落点 |
+|---|---|
+| 抽屉位置 | `editor.append(visualDrawer, soundDrawer, styleDrawer, otherDrawer)` —— 视觉保留紧贴在声音与配乐上面 |
+| UI 样式 | 复用声音抽屉 D 段的样式类（`h3sd-audio-marks` / `h3sd-audio-mark-row` / `h3sd-audio-token` / `h3sd-audio-role` / `h3sd-audio-lock`），两处视觉完全一致 |
+| 四档 | `fully_preserved` / `partially_preserved` / `attribute_transfer` / `weak_reference`（`VISUAL_RETENTION_MARKERS`） |
+| 说明句跟随 | `VISUAL_RETENTION_DETAILS`：改了档位，说明句跟着换，不再自相矛盾 |
+| 存储键 | 按 **pool_id** 存（`shot.visual_markers[pool_id]`），不按序号——避免重犯 `audio_markers` 序号错位那个坑 |
+| 主体自带优先 | 绑给主体的图**由主体行决定**，图行锁住并写明 |
+
+### 46.6 前几轮的遗留项，本轮清掉哪些
+
+| 遗留项 | 状态 |
+|---|---|
+| ② 对白·演唱语法（`(S1,S2)`、`[English]`） | **已做**（§46.3 / §46.4） |
+| ④ 画面可见文字（英文双引号） | **已做**（§46.4） |
+| 跨切镜延续四短语控件 | **已做**（台词抽屉里的「跨切镜延续」下拉，四个官方短语） |
+| `<cutoff>` / `<scenetrans>` | **按官方恢复**（此前判定为「自造标签，永不恢复」，本轮查官方原文后推翻：官方 §5.4 有 `<cutoff>`，`ref` §6.4 有 `<scenetrans>`） |
+| ① 画内声音事件（时间轴带时间戳） | **本轮不做**，仍是遗留项 |
+| 原声多轨混音 | **本轮不做**，仍是遗留项 |
+| 画面风格设定 | 用户 2026-11-28 决定取消，登记为遗留项（`STYLE_WORDS` 与 `official_vocab_payload()["style"]` 本轮未动） |
+
+### 46.7 自动化证据
+
+| 项 | 结果 |
+|---|---|
+| 全量测试 | `python tests/run_tests.py` → **437 项全过，0 失败** |
+| 新增测试 | `tests/test_dialogue.py` 24 项、`tests/test_visual_retention.py` 13 项、`tests/test_director_pack.py` 新增 8 项 |
+| 扩写测试 | `tests/test_drawer_state.py`（七→九个抽屉）、`tests/test_other_settings_drawer.py`（抽屉顺序断言） |
+| 前端语法体检 | `python tests/check_js_syntax.py` → 7 个前端文件全过 |
+| 跨模块引用 | `python tests/check_js_imports.py` → 0 处缺失 |
+| 未定义名扫描 | `python tests/check_undefined_names.py` → 0 处 |
+| DOM 面板契约 | `python tests/check_dom_panel.py` → 全过 |
+| 台词端到端冒烟 | 基础模式两镜 → 第 1 镜 `女主角 (S1) in a calm clear youthful female voice with a standard Mandarin accent says: <d>[Chinese] 你终于来了.</d> <scenetrans>`；第 2 镜同 `(S1)` 且为 `in the same voice` |
+| Git 回溯点 | 提交 `a033164` ＋ 标签 `rollback-before-shot-prompt-refactor` ＋ 分支 `feature/shot-prompt-refactor`（改造前基线，可随时回滚） |
+
+### 46.8 导演包同步（本轮第 8 步）
+
+| 项 | 做法 |
+|---|---|
+| `group.json` 新增 | `dialogue` / `visible_text` / `visual_markers`；`subjects[].retention`（**非空才写**，空＝按类目自动推导） |
+| 说话人怎么出行 | `speakers[].subject` 存**主体名**（编号是逐镜算的，跨机可能对不上，名字才稳定）；导入端按名字认回本机主体，找不到 → 清空主体、保留名字，并在导入报告里记一条 |
+| 视觉保留的键 | `visual_markers` 用**包内素材编号**（与 `references[].material` 同一套 id），随 `material_map` 翻译到本机 |
+| 保留标记取值 | 统一走 `h3_official_vocab.normalise_retention_marker()`（单一真源），非法值清空 |
+| 校验器 | 两份 `validate_pack.py` **逐字节一致**；新增 `_check_dialogue` / `_check_visible_text` / `_check_visual_markers`；词表**按路径加载** `h3_official_vocab.py`（不抄第二份字面量），加载不到就跳过相关检查并记 INFO |
+| SKILL 与文档 | `SKILL.md` 与 `docs/导演包制作.md` 的字段表**逐字一致**；SKILL 新增硬约束「台词与画面文字的时间必须落在本镜时长内」 |
+| 时间越界 | 导入端**报错中止**（与既有「越界要报错，不能被悄悄改成合法值」一致）；校验器同样判 ERROR |
+| 老包兼容 | 老包没有这三个字段 → 导入后台词关闭、说话人空、可见文字空、视觉保留空，**零迁移报错** |
+
+两份校验器 SHA256：`8C2BE25EB52B890D62078DF215A88BEC34B263F956B772CBCF67AFB7AF94EF8C`
+
+### 46.9 已知取舍
+
+1. **口型与声音优先级不写进提示词正文**：官方正文里没有「口型优先级」这一条指令句，
+   所以它只作为本镜台词的设定保存、并随导演包传递 —— 提示词里只出现官方认的那几句。
+2. **没有参考包时，说话人身份短语用主体名**（没有 `<Subject N>` 可用），
+   因此中文主体名会触发「正文全英文」的**非阻断**告警 —— 与既有主体名行为一致。
+3. **界面不提供 S1/S2 编号输入**（官方明文禁止自行编号），只在预览里给一张只读编号表；
+   内联的 `@主体 台词:` 快捷式与抽屉共用同一份 registry，两边编号不会打架。
+4. **`.minimax/` 被 gitignore**：`SKILL.md` 与 skill 侧那份校验器**不在 Git 提交里**（只在本机磁盘上），
+   但 `tests/test_skill_pack_validator.py` 仍从磁盘读取并比对两份校验器。
+
+### 46.10 真机验收（需要用户在 ComfyUI 里点，本机无 ComfyUI 环境）
+
+1. 刷新工作台 → 中栏里**看不到**「创作方式」下拉；「宫格（高级）」抽屉还在（原来叫「创作方式与宫格（高级）」）。
+2. 「分镜提示词」下面紧跟着「**台词与画面文字**」抽屉。
+3. 「声音与配乐」**上面**紧挨着「**视觉保留**」抽屉。
+4. 台词抽屉 → 启用本镜台词 → 加说话人（绑主体）→ 写一句台词 → 预览里出现 `<d>[Chinese] …</d>` 与 `(S1)`。
+5. 同一个说话人在第二镜 → 编号仍是 `(S1)`，音色写 `in the same voice`。
+6. 台词跨切镜 → 两段连接点都标 `<scenetrans>`，后续段首出现延续短语。
+7. 台词结束秒＝本镜时长 → 句末出现 `<cutoff>`。
+8. 画面可见文字 → 正文里出现 `A red neon sign above the doorway reading "营业中"`。
+9. 预览底部出现**只读**说话人编号表。
+10. 视觉保留抽屉改档 → 保留句的英文说明跟着换（不再自相矛盾）。
+11. 老项目（`input_style = passthrough`）首次打开 → 弹一次告警；点「知道了」后不再出现。
+12. 导出导演包 → 用校验器过一遍 → 在另一台机器导入 → 台词、可见文字、视觉保留都还在。
+

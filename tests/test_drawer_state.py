@@ -6,7 +6,8 @@
 
 这一组钉住：
 
-1. 七个抽屉都有稳定的键，并且都经 bindDrawer 绑定（toggle 事件记住开合）；
+1. 九个抽屉都有稳定的键，并且都经 bindDrawer 绑定（toggle 事件记住开合）；
+   （2026-11-28 新增「台词与画面文字」「视觉保留」两个抽屉。）
 2. 重建时按记住的状态还原，而不是回到默认值；
 3. 状态**按分镜独立**：每个分镜各记一份；「全局参数」是全局抽屉，单独一份；
 4. 默认值不变：镜头设定 / 分镜参数 / 全局参数 默认展开，其余收起。
@@ -28,10 +29,20 @@ def _read(name: str) -> str:
 
 
 def test_every_drawer_has_a_stable_key():
-    """七个抽屉都要有键：重建后才知道该还原谁的开合。"""
+    """九个抽屉都要有键：重建后才知道该还原谁的开合。"""
 
     main = _read("h3_shot_director.js")
-    for key in ("preview", "lens", "sound", "negative", "style", "shot", "global"):
+    for key in (
+        "preview",
+        "lens",
+        "sound",
+        "negative",
+        "style",
+        "shot",
+        "global",
+        "dialogue",
+        "visual",
+    ):
         assert f'key: "{key}"' in main, f"抽屉 {key} 没有稳定的键"
 
 
@@ -40,7 +51,7 @@ def test_the_drawers_are_bound_through_one_helper():
 
     main = _read("h3_shot_director.js")
     common = _read("h3sd_common.js")
-    assert main.count("bindDrawer(") >= 7, "不是所有抽屉都走了 bindDrawer"
+    assert main.count("bindDrawer(") >= 9, "不是所有抽屉都走了 bindDrawer"
     assert "export function bindDrawer(node" in common, "没有 bindDrawer 这个共用入口"
     assert "addEventListener(\"toggle\"" in common, "没有记住用户的开合"
     assert "node.open = typeof saved" in common, "重建时没有按记住的状态还原"
@@ -55,7 +66,7 @@ def test_the_state_is_kept_per_shot():
     assert "const drawerOpenGlobal = new Map();" in common, "全局抽屉没有单独的状态表"
     assert "shotId ? drawerTable(shotId) : drawerOpenGlobal" in common, "状态表没有按分镜分流"
     # 中栏五个与右栏「分镜参数」都是本镜的：都带上 current.id。
-    for key in ("preview", "lens", "sound", "negative", "style", "shot"):
+    for key in ("preview", "lens", "sound", "negative", "style", "shot", "dialogue", "visual"):
         lines = [line for line in main.splitlines() if f'key: "{key}"' in line]
         assert lines, f"抽屉 {key} 没有绑定状态"
         assert any(
@@ -79,7 +90,7 @@ def test_the_defaults_do_not_change():
     assert re.search(r"lensDrawer\.open\s*=\s*true", main), "镜头设定必须默认展开"
     assert re.search(r"shotDrawer\.open\s*=\s*true", main), "分镜参数必须默认展开"
     assert re.search(r"globalDrawer\.open\s*=\s*true", main), "全局参数必须默认展开"
-    for key in ("preview", "sound", "negative", "style"):
+    for key in ("preview", "sound", "negative", "style", "dialogue", "visual"):
         assert re.search(rf'key: "{key}", defaultOpen: false', main), f"抽屉 {key} 默认应当是收起的"
 
 def test_the_open_intent_is_recorded_synchronously():

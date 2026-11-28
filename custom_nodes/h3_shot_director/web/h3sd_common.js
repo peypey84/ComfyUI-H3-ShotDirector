@@ -156,6 +156,48 @@ export const PRODUCT_META = {
     { value: "reference", label: "仅作参考 · reference", zh: "仅作参考" },
     { value: "weak_reference", label: "弱参考 · weak_reference", zh: "弱参考" },
   ],
+  /* 官方视觉保留四档（兜底，真身在后端 h3_official_vocab.RETENTION_LABELS）。
+     「视觉保留」抽屉逐路可改：官方 ref §6.3 允许为每个引用单独选标记。 */
+  retention_visual: [
+    { value: "fully_preserved", label: "完全保留 · fully_preserved", zh: "完全保留" },
+    { value: "partially_preserved", label: "部分保留 · partially_preserved", zh: "部分保留" },
+    { value: "attribute_transfer", label: "特征迁移 · attribute_transfer", zh: "特征迁移" },
+    { value: "weak_reference", label: "弱参考 · weak_reference", zh: "弱参考" },
+  ],
+  /* 台词抽屉的官方枚举（兜底，真身在后端 h3_official_vocab）。 */
+  dialogue_kinds: [
+    { value: "dialogue", label: "对白 · dialogue", zh: "对白" },
+    { value: "narration", label: "旁白 · narration", zh: "旁白" },
+    { value: "lyric", label: "歌词 · lyric", zh: "歌词" },
+  ],
+  dialogue_languages: [
+    { value: "Auto", label: "跟随台词自动判断", zh: "跟随台词自动判断" },
+    { value: "Chinese", label: "中文", zh: "中文" },
+    { value: "English", label: "英语", zh: "英语" },
+    { value: "Japanese", label: "日语", zh: "日语" },
+    { value: "Korean", label: "韩语", zh: "韩语" },
+  ],
+  /* 台词与声音导演节点的档位（兜底，真身在后端 core.py；值＝中文词）。 */
+  voice_styles: [
+    "自动匹配角色", "青年男声", "青年女声", "中年男声", "中年女声",
+    "少年声", "少女声", "老年男声", "老年女声", "非人声线",
+  ].map((value) => ({ value, label: value, zh: value })),
+  voice_emotions: [
+    "自然", "冷静", "紧张", "愤怒", "悲伤", "喜悦", "威严", "恐惧", "低声耳语",
+  ].map((value) => ({ value, label: value, zh: value })),
+  lip_sync_priorities: [
+    "自然同步（推荐）", "口型优先", "声音表现优先", "不强调口型",
+  ].map((value) => ({ value, label: value, zh: value })),
+  language_accents: [
+    "普通话", "粤语", "四川话", "东北话", "英语", "日语", "韩语", "跟随台词自动判断",
+  ].map((value) => ({ value, label: value, zh: value })),
+  /* 官方跨切镜延续四短语（兜底，真身在后端 h3_official_vocab.CONTINUITY_PHRASES）。 */
+  continuity_phrases: [
+    { value: "continues seamlessly across the cut", label: "无缝跨切镜延续 · continues seamlessly across the cut", zh: "无缝跨切镜延续" },
+    { value: "continues uninterrupted into the next shot", label: "不间断延续到下一镜 · continues uninterrupted into the next shot", zh: "不间断延续到下一镜" },
+    { value: "carries over from the previous shot", label: "从上一镜带过来 · carries over from the previous shot", zh: "从上一镜带过来" },
+    { value: "remains audible across the transition", label: "转场期间持续可闻 · remains audible across the transition", zh: "转场期间持续可闻" },
+  ],
   audio_modes: ["generate", "source", "mute"],
   audio_mode_labels: { generate: "生成声音", source: "使用原声", mute: "静音" },
   continuity_modes: ["独立分镜", "多参续镜", "首帧续镜", "尾帧续镜", "高级多参续镜"],
@@ -210,6 +252,26 @@ export function applyProductMeta(meta) {
   if (Array.isArray(meta.retention_audio) && meta.retention_audio.length) {
     PRODUCT_META.retention_audio = meta.retention_audio;
   }
+  if (Array.isArray(meta.continuity_phrases) && meta.continuity_phrases.length) {
+    PRODUCT_META.continuity_phrases = meta.continuity_phrases;
+  }
+  if (Array.isArray(meta.retention_visual) && meta.retention_visual.length) {
+    PRODUCT_META.retention_visual = meta.retention_visual;
+  }
+  if (Array.isArray(meta.dialogue_kinds) && meta.dialogue_kinds.length) {
+    PRODUCT_META.dialogue_kinds = meta.dialogue_kinds;
+  }
+  if (Array.isArray(meta.dialogue_languages) && meta.dialogue_languages.length) {
+    PRODUCT_META.dialogue_languages = meta.dialogue_languages;
+  }
+  [
+    ["voice_styles", "voice_styles"],
+    ["voice_emotions", "voice_emotions"],
+    ["lip_sync_priorities", "lip_sync_priorities"],
+    ["language_accents", "language_accents"],
+  ].forEach(([key]) => {
+    if (Array.isArray(meta[key]) && meta[key].length) PRODUCT_META[key] = meta[key];
+  });
   return true;
 }
 
@@ -580,11 +642,11 @@ export const SHOT_AUDIO_MODE_OPTIONS = [
   [AUDIO_MODE_MUTE, "静音"],
 ];
 
-export const INPUT_STYLES = [
-  ["natural", "标准导演（推荐）"],
-  ["timeline", "时间轴分镜"],
-  ["passthrough", "高级直通（原样使用）"],
-];
+/* 「创作方式」三档已从工作台移除（2026-11-28）：三档不是官方参数，工作台里
+   「自然描述」与「时间轴分镜」产出逐字节相同，只有「高级直通」真正起作用——
+   而它会静默丢掉段名、指令段、全局提示词、禁止项、声景与配乐。
+   「形态」改由分行提示词的**行数**涌现：一行＝单段描述，多行＝切镜结构。
+   画布节点的三档保持原样（见 h3_five_mode_nodes.py）。 */
 
 export const MIN_DURATION_SECONDS = 2;
 export const MAX_DURATION_SECONDS = 15;
@@ -1194,6 +1256,12 @@ export function defaultShot(index = 1) {
     },
     // 主体清单：逐条添加（名称 / 类型 / 描述 / 绑定的参考图）。
     subjects: [],
+    // 台词与画面文字（官方 §5.4／§5.5）：逐镜结构化台词。
+    dialogue: defaultDialogue(),
+    // 画面可见文字：招牌／字幕／霓虹字，原样保留。
+    visible_text: [],
+    // 视觉保留四档：按素材池 id 存。
+    visual_markers: {},
     // 导入来的导演稿原文，导出时原样带回。
     director_draft: "",
     assets: {
@@ -1536,6 +1604,64 @@ export function audioMarkerOptions() {
     ["", "按素材角色自动"],
     ...list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]),
   ];
+}
+
+/** 视觉保留标记的下拉选项（值＝官方标记，标签＝「中文 · 英文」）。 */
+export function retentionVisualOptions() {
+  const list = PRODUCT_META.retention_visual ?? [];
+  return [
+    ["", "自动（按用途/类目推导）"],
+    ...list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]),
+  ];
+}
+
+/** 台词类型的下拉选项（官方 dialogue_kinds）。 */
+export function dialogueKindOptions() {
+  const list = PRODUCT_META.dialogue_kinds ?? [];
+  return list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]);
+}
+
+/** 台词语言标签的下拉选项（官方 dialogue_languages）。 */
+export function dialogueLanguageOptions() {
+  const list = PRODUCT_META.dialogue_languages ?? [];
+  return list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]);
+}
+
+/** 跨切镜延续短语（官方四短语 + 不写）。 */
+export function continuityPhraseOptions() {
+  const list = PRODUCT_META.continuity_phrases ?? [];
+  return [
+    ["", "不写（台词不跨切镜）"],
+    ...list.map((item) => [String(item.value ?? ""), String(item.label ?? item.value ?? "")]),
+  ];
+}
+
+/** 声线档位（项目口径，与台词与声音导演节点同一份）。 */
+export function voiceStyleOptions() {
+  return _plainValueOptions(PRODUCT_META.voice_styles);
+}
+
+/** 情绪/语气档位（项目口径）。 */
+export function voiceEmotionOptions() {
+  return _plainValueOptions(PRODUCT_META.voice_emotions);
+}
+
+/** 口型与声音优先级（项目口径）。 */
+export function lipSyncOptions() {
+  return _plainValueOptions(PRODUCT_META.lip_sync_priorities);
+}
+
+/** 语言口音（项目口径）。 */
+export function accentOptions() {
+  return _plainValueOptions(PRODUCT_META.language_accents);
+}
+
+/** 值与文案是同一个中文词的项目档位。 */
+function _plainValueOptions(list) {
+  return (list ?? []).map((item) => [
+    String(item?.value ?? ""),
+    String(item?.label ?? item?.value ?? ""),
+  ]);
 }
 
 /**
@@ -1924,6 +2050,71 @@ function mergeSlot(raw = {}) {
  * @param {any} raw 状态里的 subjects
  * @returns {Array<object>} 主体条目
  */
+/** 台词块默认值（官方 base §5.4／§5.5）。没有编号字段——编号由系统分配。 */
+export function defaultDialogue() {
+  return {
+    enabled: false,
+    language: "Auto",
+    lip_sync: "自然同步（推荐）",
+    continuity: "",
+    speakers: [],
+  };
+}
+
+/** 归一化台词块（老状态没有这个键 → 默认值，零迁移）。 */
+export function mergeDialogue(raw) {
+  const base = defaultDialogue();
+  if (!raw || typeof raw !== "object") return base;
+  const speakers = Array.isArray(raw.speakers) ? raw.speakers : [];
+  return {
+    enabled: Boolean(raw.enabled),
+    language: String(raw.language ?? base.language),
+    lip_sync: String(raw.lip_sync ?? base.lip_sync),
+    continuity: String(raw.continuity ?? ""),
+    speakers: speakers.map((speaker) => ({
+      name: String(speaker?.name ?? ""),
+      subject: String(speaker?.subject ?? ""),
+      voice: String(speaker?.voice ?? ""),
+      emotion: String(speaker?.emotion ?? ""),
+      accent: String(speaker?.accent ?? ""),
+      lines: (Array.isArray(speaker?.lines) ? speaker.lines : []).map((line) => ({
+        start: line?.start === null || line?.start === undefined ? null : Number(line.start),
+        end: line?.end === null || line?.end === undefined ? null : Number(line.end),
+        text: String(line?.text ?? ""),
+        kind: String(line?.kind ?? "dialogue"),
+      })),
+    })),
+  };
+}
+
+/** 归一化画面可见文字列表。 */
+export function mergeVisibleText(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  return list.map((item) => ({
+    start: item?.start === null || item?.start === undefined ? null : Number(item.start),
+    end: item?.end === null || item?.end === undefined ? null : Number(item.end),
+    text: String(item?.text ?? ""),
+    context: String(item?.context ?? ""),
+  }));
+}
+
+/**
+ * 归一化视觉保留四档覆盖。
+ *
+ * **按素材池 id 存**，不按序号 —— 删掉靠前的素材后，其余素材的档位不会串位
+ * （音频的 audio_markers 按序号存，是个已知限制，视觉侧不再犯）。
+ */
+export function mergeVisualMarkers(raw) {
+  const result = {};
+  if (!raw || typeof raw !== "object") return result;
+  Object.keys(raw).forEach((key) => {
+    const id = String(key ?? "").trim();
+    const marker = String(raw[key] ?? "").trim();
+    if (id && marker) result[id] = marker;
+  });
+  return result;
+}
+
 export function mergeSubjects(raw) {
   const subjects = [];
   const used = new Set();
@@ -1949,6 +2140,8 @@ export function mergeSubjects(raw) {
       category: String(item.category ?? "people_animals_objects"),
       description: String(item.description ?? ""),
       pool_ids: Array.isArray(item.pool_ids) ? item.pool_ids.map((value) => String(value)) : [],
+      // 视觉保留四档（用户在「视觉保留」抽屉里给这一行主体选的那一档）。
+      retention: String(item.retention ?? ""),
     });
   });
   return subjects;
@@ -2084,6 +2277,8 @@ export function mergeShot(raw, index) {
     prompt_text: String(raw?.prompt_text ?? ""),
     prompt_rows: mergePromptRows(raw?.prompt_rows, raw?.prompt_text),
     input_style: raw?.input_style ?? base.input_style,
+    // 「原样直通」老项目的一次性告警确认位（原文一直在分行提示词里，没丢）。
+    input_style_ack: Boolean(raw?.input_style_ack),
     camera: mergeCamera(raw?.camera),
     continuity: mergeContinuity(raw?.continuity),
     sound: mergeSound(raw?.sound),
@@ -2091,6 +2286,10 @@ export function mergeShot(raw, index) {
     advanced_supplement: String(raw?.advanced_supplement ?? ""),
     production: { ...base.production, ...(production ?? {}) },
     subjects: mergeSubjects(raw?.subjects),
+    // 台词与画面文字（官方 §5.4／§5.5）与视觉保留四档：老状态没有这些键 → 走默认值。
+    dialogue: mergeDialogue(raw?.dialogue),
+    visible_text: mergeVisibleText(raw?.visible_text),
+    visual_markers: mergeVisualMarkers(raw?.visual_markers),
     director_draft: String(raw?.director_draft ?? ""),
     assets: mergedAssets,
     status: raw?.status ?? base.status,
@@ -3019,6 +3218,95 @@ export function promptBox({
 }
 
 /**
+ * 一行「起始秒 / 结束秒 / 内容 / ＋行 / 删行」——**三处共用的同一套行控件**。
+ *
+ * 分行提示词、台词行、画面可见文字行都用它：动作集与按钮文案完全一致
+ * （＋行 / 删行），时间输入统一两个数字框，列宽由 CSS 固定
+ * （固定列宽 + 内容列 1fr + 读数列右对齐）。
+ *
+ * 时间怎么改由调用方决定（分行提示词两行共享边界，台词行各自独立），
+ * 这里只负责把控件按同一套样子造出来。
+ *
+ * @param {object} options
+ * @param {number} options.start 起始秒
+ * @param {number} options.end 结束秒
+ * @param {number} options.max 本镜时长（秒），用来钳制输入
+ * @param {number} options.index 行号（从 0 起），只用于无障碍标签
+ * @param {HTMLElement} [options.content] 内容控件
+ * @param {boolean} [options.startReadOnly] 起始秒是否只读
+ * @param {boolean} [options.endReadOnly] 结束秒是否只读
+ * @param {boolean} [options.removeDisabled] 删行按钮是否置灰
+ * @param {string} [options.startHint] 起始秒的问号说明
+ * @param {string} [options.endHint] 结束秒的问号说明
+ * @param {string} [options.addHint] 「＋行」按钮的说明
+ * @param {string} [options.removeHint] 「删行」按钮的说明
+ * @param {(value: string) => void} [options.onStart] 改起始秒
+ * @param {(value: string) => void} [options.onEnd] 改结束秒
+ * @param {() => void} [options.onAdd] 点「＋行」
+ * @param {() => void} [options.onRemove] 点「删行」
+ * @returns {object} {row, startInput, endInput}
+ */
+export function timedLineRow({
+  start = 0,
+  end = 0,
+  max = 0,
+  index = 0,
+  content = null,
+  startReadOnly = false,
+  endReadOnly = false,
+  removeDisabled = false,
+  startHint = "",
+  endHint = "",
+  startTitle = "",
+  endTitle = "",
+  addHint = "在本格后面加一行",
+  removeHint = "删掉这一行",
+  onStart = null,
+  onEnd = null,
+  onAdd = null,
+  onRemove = null,
+} = {}) {
+  const row = el("div", "h3sd-prompt-row");
+  const startInput = el("input", "h3sd-input h3sd-num");
+  startInput.type = "number";
+  startInput.step = "0.1";
+  startInput.min = "0";
+  startInput.max = String(max);
+  startInput.value = String(start);
+  startInput.setAttribute("aria-label", `第 ${index + 1} 行起始秒`);
+  startInput.title = startTitle || startHint;
+  startInput.readOnly = startReadOnly;
+  startInput.addEventListener("change", () => onStart?.(startInput.value));
+  const endInput = el("input", "h3sd-input h3sd-num");
+  endInput.type = "number";
+  endInput.step = "0.1";
+  endInput.min = "0";
+  endInput.max = String(max);
+  endInput.value = String(end);
+  endInput.setAttribute("aria-label", `第 ${index + 1} 行结束秒`);
+  endInput.title = endTitle || endHint;
+  endInput.readOnly = endReadOnly;
+  endInput.addEventListener("change", () => onEnd?.(endInput.value));
+  const startCell = el("div", "h3sd-prompt-cell");
+  startCell.append(startInput);
+  if (startHint) startCell.append(hintIcon(startHint));
+  const endCell = el("div", "h3sd-prompt-cell");
+  endCell.append(endInput);
+  if (endHint) endCell.append(hintIcon(endHint));
+  const actions = el("div", "h3sd-prompt-row-actions");
+  const addButton = button("h3sd-mini", "＋行", () => onAdd?.());
+  addButton.title = addHint;
+  const removeButton = button("h3sd-mini danger", "删行", () => onRemove?.());
+  removeButton.title = removeHint;
+  removeButton.disabled = removeDisabled;
+  actions.append(addButton, removeButton);
+  row.append(startCell, endCell);
+  if (content) row.append(content);
+  row.append(actions);
+  return { row, startInput, endInput, addButton, removeButton };
+}
+
+/**
  * 造一个「分段提示词」的行表格。
  *
  * 每行 = [起始秒][结束秒][提示词][＋行][删行]。
@@ -3123,35 +3411,6 @@ export function promptRowBox({
     list.replaceChildren();
     rowNodes.length = 0;
     local.forEach((row, index) => {
-      const node = el("div", "h3sd-prompt-row");
-      const start = el("input", "h3sd-input h3sd-num");
-      start.type = "number";
-      start.step = "0.1";
-      start.min = "0";
-      start.max = String(max);
-      start.value = String(row.start);
-      start.setAttribute("aria-label", `第 ${index + 1} 行起始秒`);
-      const end = el("input", "h3sd-input h3sd-num");
-      end.type = "number";
-      end.step = "0.1";
-      end.min = "0";
-      end.max = String(max);
-      end.value = String(row.end);
-      end.setAttribute("aria-label", `第 ${index + 1} 行结束秒`);
-      if (index === 0) {
-        start.readOnly = true;
-        start.title = "首行的起始秒固定为 0";
-      } else {
-        start.title = "与上一行共享的时间点：改这里，上面那行的结束秒跟着变";
-      }
-      if (index === local.length - 1) {
-        end.readOnly = true;
-        end.title = "末行的结束秒由分镜时长决定";
-      } else {
-        end.title = "与下一行共享的时间点：改这里，下面那行的起始秒跟着变";
-      }
-      start.addEventListener("change", () => setStart(index, start.value));
-      end.addEventListener("change", () => setEnd(index, end.value));
       const box = promptBox({
         value: row.text,
         mentions,
@@ -3163,22 +3422,35 @@ export function promptRowBox({
         },
         onCommit,
       });
-      const addButton = button("h3sd-mini", "＋行", () => addRow(index));
-      addButton.title = "在本格后面加一行：这一格的时间会拆成两半";
-      const removeButton = button("h3sd-mini danger", "删行", () => removeRow(index));
-      removeButton.title = "删掉这一行：它的时间并进上一行";
-      removeButton.disabled = local.length <= 1;
-      const startCell = el("div", "h3sd-prompt-cell");
-      startCell.append(start);
-      if (index === 0) startCell.append(hintIcon("首行的起始秒固定为 0"));
-      const endCell = el("div", "h3sd-prompt-cell");
-      endCell.append(end);
-      if (index === local.length - 1) endCell.append(hintIcon("末行的结束秒由分镜时长决定"));
-      const actions = el("div", "h3sd-prompt-row-actions");
-      actions.append(addButton, removeButton);
-      node.append(startCell, endCell, box.wrap, actions);
-      list.appendChild(node);
-      rowNodes.push({ start, end });
+      // 与台词行、画面可见文字行**同一套**行控件（动作与文案完全一致）。
+      const built = timedLineRow({
+        start: row.start,
+        end: row.end,
+        max,
+        index,
+        content: box.wrap,
+        startReadOnly: index === 0,
+        endReadOnly: index === local.length - 1,
+        removeDisabled: local.length <= 1,
+        startHint: index === 0 ? "首行的起始秒固定为 0" : "",
+        endHint: index === local.length - 1 ? "末行的结束秒由分镜时长决定" : "",
+        startTitle:
+          index === 0
+            ? "首行的起始秒固定为 0"
+            : "与上一行共享的时间点：改这里，上面那行的结束秒跟着变",
+        endTitle:
+          index === local.length - 1
+            ? "末行的结束秒由分镜时长决定"
+            : "与下一行共享的时间点：改这里，下面那行的起始秒跟着变",
+        addHint: "在本格后面加一行：这一格的时间会拆成两半",
+        removeHint: "删掉这一行：它的时间并进上一行",
+        onStart: (value) => setStart(index, value),
+        onEnd: (value) => setEnd(index, value),
+        onAdd: () => addRow(index),
+        onRemove: () => removeRow(index),
+      });
+      list.appendChild(built.row);
+      rowNodes.push({ start: built.startInput, end: built.endInput });
     });
   }
 

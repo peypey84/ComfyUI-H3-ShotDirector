@@ -28,7 +28,13 @@ from . import control_desk_projects as projects
 from . import control_desk_upload as uploads
 from . import control_desk_state as desk_state
 from . import h3_official_vocab as vocab
-from .core import UNSPECIFIED_CHOICE
+from .core import (
+    LANGUAGE_ACCENTS,
+    LIP_SYNC_PRIORITIES,
+    UNSPECIFIED_CHOICE,
+    VOICE_EMOTIONS,
+    VOICE_STYLES,
+)
 from .brand import (
     IMPORT_SUBDIR,
     NODE_PREFIX,
@@ -56,6 +62,13 @@ _UNSPECIFIED_OPTION = {
     "label": UNSPECIFIED_CHOICE,
     "zh": UNSPECIFIED_CHOICE,
 }
+
+
+def _plain_option(value: str) -> dict[str, str]:
+    """项目自己的档位（声线／情绪／口型策略／口音）：值与文案都是同一个中文词。"""
+
+    text = str(value)
+    return {"value": text, "label": text, "zh": text}
 
 
 def _meta_payload() -> dict[str, Any]:
@@ -93,7 +106,17 @@ def _meta_payload() -> dict[str, Any]:
         },
         # 音频保留四档（「参考声音」抽屉里逐路可改）与跨切镜音频延续四短语。
         "retention_audio": list(vocab.retention_option_labels("audio")),
+        # 视觉保留四档（「视觉保留」抽屉里逐路可改）——官方 ref §6.3 允许逐条选。
+        "retention_visual": list(vocab.retention_option_labels("visual")),
         "continuity_phrases": list(vocab.continuity_option_labels()),
+        # 台词抽屉的词表：官方枚举（语言标签／台词类型）＋ 台词与声音导演节点的档位
+        #（声线／情绪／口型策略／语言口音）。前端不再自己写第二份。
+        "dialogue_kinds": list(vocab.dialogue_kind_option_labels()),
+        "dialogue_languages": list(vocab.dialogue_language_option_labels()),
+        "voice_styles": [_plain_option(value) for value in VOICE_STYLES],
+        "voice_emotions": [_plain_option(value) for value in VOICE_EMOTIONS],
+        "lip_sync_priorities": [_plain_option(value) for value in LIP_SYNC_PRIORITIES],
+        "language_accents": [_plain_option(value) for value in LANGUAGE_ACCENTS],
         "audio_modes": list(desk_state.AUDIO_MODES),
         "audio_mode_labels": dict(desk_state.AUDIO_MODE_LABELS),
         "continuity_modes": list(desk_state.CONTINUITY_MODES),

@@ -11,18 +11,26 @@
     1 = 有 ERROR
     2 = 包打不开 / 参数不对
 
-只依赖标准库（zipfile / json / argparse），Windows 与 Linux 都能直接跑。
+只依赖标准库（zipfile / json / importlib / pathlib），Windows 与 Linux 都能直接跑。
 校验规则全部对齐扩展源码：
     custom_nodes/h3_shot_director/control_desk_director_pack.py   包结构与读哪些字段
     custom_nodes/h3_shot_director/control_desk_state.py            镜头模式、衔接锁定、取值范围
+    custom_nodes/h3_shot_director/h3_official_vocab.py             台词类型 / 语言 / 延续短语 / 保留四档
+
+**官方词表按路径读扩展的那一份**（见下面 _find_official_vocab）：
+本脚本不抄第二份枚举——抄一份就会与扩展漂移，漂移的枚举给出的结论是假的。
+读不到词表时，依赖它的那几项值域检查整段跳过，并在报告里说明。
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import re
 import sys
 import zipfile
+from pathlib import Path
 from typing import Any
 
 # --------------------------------------------------------------------------- #
@@ -89,6 +97,66 @@ USAGE_BUCKETS = ("character", "background", "ambient")
 
 #: 自产包里「只写不读」的字段：写了不会报错，但导入后没有对应落位。
 WRITE_ONLY_GROUP_FIELDS = ("keyframes", "loras", "timeline")
+
+#: 逐镜时长的兜底值：包里没写时长时按导入端的兜底算（秒）。
+#: 与扩展 `control_desk_director_pack.DEFAULT_SHOT_SECONDS` 一致。
+DEFAULT_DURATION_SECONDS = 5.0
+
+
+# --------------------------------------------------------------------------- #
+# 官方词表：按路径读扩展的那一份，**不抄第二份**
+# --------------------------------------------------------------------------- #
+#: 台词类型 / 语言标签 / 跨切镜延续短语 / 视觉保留四档的**唯一来源**是扩展的
+#: `h3_official_vocab.py`。本脚本**不另抄一份字面量**——抄一份就会与扩展漂移，
+#: 而漂移的枚举给出的结论是假的。所以这里按路径找到它、动态加载、读它的常量。
+#:
+#: 扩展目录里那份（`custom_nodes/h3_shot_director/tools/`）的上一级就是词表；
+#: skill 目录里那份（`.minimax/skills/h3sd-director-pack/scripts/`）则要往上
+#: 找仓库里的 `custom_nodes/h3_shot_director/`。两条路径都试。
+def _find_official_vocab() -> Path | None:
+    here = Path(__file__).resolve()
+    candidates = [here.parent.parent / "h3_official_vocab.py"]
+    for base in here.parents:
+        candidates.append(base / "custom_nodes" / "h3_shot_director" / "h3_official_vocab.py")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def _load_official_vocab(path: Path | None) -> Any:
+    """动态加载官方词表模块；读不到就返回 `None`（值域检查整段跳过）。"""
+
+    if path is None:
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location("h3sd_official_vocab", path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 - 词表读不到不能让校验器整个跑不起来
+        return None
+
+
+VOCAB_PATH = _find_official_vocab()
+_VOCAB = _load_official_vocab(VOCAB_PATH)
+DIALOGUE_KINDS: tuple[str, ...] = tuple(getattr(_VOCAB, "DIALOGUE_KINDS", None) or ())
+DIALOGUE_LANGUAGES: tuple[str, ...] = tuple(getattr(_VOCAB, "DIALOGUE_LANGUAGES", None) or ())
+CONTINUITY_PHRASES: tuple[str, ...] = tuple(getattr(_VOCAB, "CONTINUITY_PHRASES", None) or ())
+VISUAL_RETENTION_MARKERS: tuple[str, ...] = tuple(
+    getattr(_VOCAB, "VISUAL_RETENTION_MARKERS", None) or ()
+)
+#: 词表读到了没有：没读到时依赖它的那几项值域检查**整段跳过**。
+#: 宁可少查，也不能拿一套自己抄的枚举去判对错。
+VOCAB_AVAILABLE = bool(
+    _VOCAB is not None
+    and DIALOGUE_KINDS
+    and DIALOGUE_LANGUAGES
+    and CONTINUITY_PHRASES
+    and VISUAL_RETENTION_MARKERS
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -180,6 +248,12 @@ def validate_pack(path: str) -> Report:
             return report
 
         _check_manifest(manifest, report)
+        if not VOCAB_AVAILABLE:
+            report.info(
+                "VOCAB",
+                "找不到扩展的官方词表（h3_official_vocab.py）："
+                "台词与保留标记的值域检查已跳过",
+            )
         _check_shared_params(archive, manifest, report)
         groups = _check_group_files(archive, names, report)
         _check_globals(manifest, report)
@@ -419,6 +493,11 @@ def _check_group(
     _check_prompt(group_name, group, report)
     _check_continuity(group_name, group, mode, report)
     _check_materials(group_name, group, mode, report)
+    # 台词、画面可见文字、视觉保留：值域一律查扩展那份官方词表。
+    duration = _group_duration(group)
+    _check_dialogue(group_name, group, duration, report)
+    _check_visible_text(group_name, group, duration, report)
+    _check_visual_markers(group_name, group, report)
 
 
 def _check_prompt(group_name: str, group: dict[str, Any], report: Report) -> None:
@@ -644,6 +723,12 @@ def _check_materials(
             category = str(subject.get("category") or "")
             if category and category not in SUBJECT_CATEGORIES:
                 report.error("MAT", f"{label} 的类型「{category}」不是官方四类之一")
+            retention = str(subject.get("retention") or "")
+            if VOCAB_AVAILABLE and retention and retention not in VISUAL_RETENTION_MARKERS:
+                report.error(
+                    "MAT",
+                    f"{label} 的视觉保留标记「{retention}」不在官方四档内",
+                )
             pool_ids = subject.get("pool_ids")
             if pool_ids is not None and not isinstance(pool_ids, list):
                 report.error("MAT", f"{label} 的 pool_ids 必须是数组")
@@ -666,6 +751,171 @@ def _check_materials(
                     "MAT",
                     f"{group_name}：usage_tweaks 的键「{key}」不是本镜 references 里声明的素材 id",
                 )
+
+
+def _group_duration(group: dict[str, Any]) -> float:
+    """本镜时长（秒）。包里没写时长时按导入端的兜底值算。"""
+
+    for key in ("duration_seconds", "durationSec"):
+        value = _as_number(group.get(key))
+        if value:
+            return value
+    return DEFAULT_DURATION_SECONDS
+
+
+def _check_time_range(
+    code: str, label: str, item: dict[str, Any], duration: float, report: Report
+) -> None:
+    """时间必须落在本镜时长内，且起始秒 < 结束秒。
+
+    与导入端同一口径：越界**报错**，不悄悄改成合法值。
+    """
+
+    for key in ("start", "end"):
+        value = item.get(key)
+        if value is None:
+            continue
+        number = _as_number(value)
+        if number is None:
+            report.error(code, f"{label} 的 {key} 不是数字")
+            continue
+        if not -1e-6 <= number <= duration + 1e-6:
+            report.error(
+                code,
+                f"{label} 的 {key} = {number:g} 超出本镜时长（0–{duration:g} 秒）",
+            )
+    start = _as_number(item.get("start"))
+    end = _as_number(item.get("end"))
+    if start is not None and end is not None and start >= end:
+        report.error(code, f"{label} 的起始秒 {start:g} 不小于结束秒 {end:g}")
+
+
+def _check_dialogue(
+    group_name: str, group: dict[str, Any], duration: float, report: Report
+) -> None:
+    """台词块的结构与值域。"""
+
+    dialogue = group.get("dialogue")
+    if dialogue is None:
+        return
+    if not isinstance(dialogue, dict):
+        report.error("DLG", f"{group_name}：dialogue 必须是对象")
+        return
+
+    language = str(dialogue.get("language") or "Auto")
+    if VOCAB_AVAILABLE and language not in DIALOGUE_LANGUAGES:
+        report.error(
+            "DLG",
+            f"{group_name}：dialogue.language =「{language}」不是合法语言标签（"
+            + " / ".join(DIALOGUE_LANGUAGES)
+            + "）",
+        )
+    continuity = str(dialogue.get("continuity") or "")
+    if VOCAB_AVAILABLE and continuity and continuity not in CONTINUITY_PHRASES:
+        report.error(
+            "DLG",
+            f"{group_name}：dialogue.continuity =「{continuity}」不是官方四短语之一",
+        )
+
+    speakers = dialogue.get("speakers")
+    if speakers is None:
+        speakers = []
+    if not isinstance(speakers, list):
+        report.error("DLG", f"{group_name}：dialogue.speakers 必须是数组")
+        return
+
+    subject_names = {
+        str(item.get("name") or "").strip()
+        for item in (group.get("subjects") or [])
+        if isinstance(item, dict)
+    }
+    for index, speaker in enumerate(speakers, start=1):
+        label = f"{group_name}：dialogue.speakers[{index}]"
+        if not isinstance(speaker, dict):
+            report.error("DLG", f"{label} 必须是对象")
+            continue
+        subject = str(speaker.get("subject") or "").strip()
+        if subject and subject not in subject_names:
+            report.warn(
+                "DLG",
+                f"{label} 绑的主体「{subject}」不在本镜 subjects 里，"
+                "导入时会按未绑主体处理",
+            )
+        lines = speaker.get("lines")
+        if lines is None:
+            lines = []
+        if not isinstance(lines, list):
+            report.error("DLG", f"{label} 的 lines 必须是数组")
+            continue
+        for position, line in enumerate(lines, start=1):
+            line_label = f"{label} 的第 {position} 句台词"
+            if not isinstance(line, dict):
+                report.error("DLG", f"{line_label} 必须是对象")
+                continue
+            kind = str(line.get("kind") or "dialogue")
+            if VOCAB_AVAILABLE and kind not in DIALOGUE_KINDS:
+                report.error(
+                    "DLG",
+                    f"{line_label} 的 kind =「{kind}」不合法（"
+                    + " / ".join(DIALOGUE_KINDS)
+                    + "）",
+                )
+            _check_time_range("DLG", line_label, line, duration, report)
+
+
+def _check_visible_text(
+    group_name: str, group: dict[str, Any], duration: float, report: Report
+) -> None:
+    """「画面可见文字」的结构与值域。"""
+
+    items = group.get("visible_text")
+    if items is None:
+        return
+    if not isinstance(items, list):
+        report.error("TEXT", f"{group_name}：visible_text 必须是数组")
+        return
+    for index, item in enumerate(items, start=1):
+        label = f"{group_name}：visible_text[{index}]"
+        if not isinstance(item, dict):
+            report.error("TEXT", f"{label} 必须是对象")
+            continue
+        if not str(item.get("text") or "").strip():
+            report.error("TEXT", f"{label} 的 text 是空的（画面上可见的文字不能为空）")
+        context = str(item.get("context") or "")
+        if context and re.search(r"[\u3400-\u9fff]", context):
+            report.warn(
+                "TEXT",
+                f"{label} 的 context 含中文：官方要求正文全英文，context 也要写成英文",
+            )
+        _check_time_range("TEXT", label, item, duration, report)
+
+
+def _check_visual_markers(group_name: str, group: dict[str, Any], report: Report) -> None:
+    """「视觉保留四档」覆盖：值必须在官方四档内，键必须是本镜声明过的素材 id。"""
+
+    markers = group.get("visual_markers")
+    if markers is None:
+        return
+    if not isinstance(markers, dict):
+        report.error("MAT", f"{group_name}：visual_markers 必须是对象")
+        return
+    material_ids = {
+        str(item.get("material") or "").strip()
+        for item in (group.get("references") or [])
+        if isinstance(item, dict)
+    }
+    for key, value in markers.items():
+        marker = str(value or "")
+        if VOCAB_AVAILABLE and marker not in VISUAL_RETENTION_MARKERS:
+            report.error(
+                "MAT",
+                f"{group_name}：visual_markers「{key}」的保留标记「{marker}」不在官方四档内",
+            )
+        if str(key).strip() not in material_ids:
+            report.error(
+                "MAT",
+                f"{group_name}：visual_markers 的键「{key}」不是本镜 references 里声明的素材 id",
+            )
 
 
 def _check_cross_shot(groups: list[tuple[str, dict[str, Any]]], report: Report) -> None:
