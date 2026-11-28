@@ -132,14 +132,30 @@ try {
   const visible = common.scanInlineBlocks(OPEN_TEXT + "\u8425\u4e1a\u4e2d" + CLOSE);
   const legacy = common.scanInlineBlocks("\u00ab\u53f0\u8bcd:d1\u00bb\u4f60\u597d\u00ab/\u53f0\u8bcd\u00bb");
 
-  // 5) 占位符：用户在占位符旁边打字 → 占位符自动消失；空块 → 占位符补回。
-  const withPh = LEAD + OPEN + PH + CLOSE;
-  const typed = common.normaliseInlineContent(
-    LEAD + OPEN + PH + "\u4f60\u597d" + CLOSE,
-    LEAD.length + OPEN.length + PH.length + 2,
-    withPh
+  // 5) 占位符：光标在占位符前／后打字，占位符都要立刻让位；空块 → 占位符补回。
+  const typedBefore = common.normaliseInlineContent(
+    LEAD + OPEN + "\u4f60\u597d" + PH + CLOSE,
+    LEAD.length + OPEN.length + 2
   );
-  const refilled = common.normaliseInlineContent(LEAD + OPEN + CLOSE, 0, withPh);
+  const typedAfter = common.normaliseInlineContent(
+    LEAD + OPEN + PH + "\u4f60\u597d" + CLOSE,
+    LEAD.length + OPEN.length + PH.length + 2
+  );
+  const refilled = common.normaliseInlineContent(LEAD + OPEN + CLOSE, 0);
+
+  // 6) 块不能套块：光标在块里插新块 → 新块落在那个块**后面**。
+  const nested = common.promptRowBox({
+    rows: [{ start: 0, end: 5, text: LEAD + OPEN + TEXT + CLOSE }],
+    duration: 5,
+    onChange(){}, onCommit(){},
+  });
+  document.body.prepend(nested.wrap);
+  const nestedInput = nested.wrap.querySelector("textarea");
+  nestedInput.focus();
+  nestedInput.setSelectionRange(LEAD.length + OPEN.length + 2, LEAD.length + OPEN.length + 2);
+  nested.insertBlock("dialogue", "d9");
+  const nestedBlocks = common.scanInlineBlocks(nestedInput.value);
+  const nestedChips = [...nested.wrap.querySelectorAll(".h3sd-block-chip")].map(function (c) { return c.textContent; });
 
   out.textContent = JSON.stringify({
     markerMatchesBackend: OPEN === M.open && CLOSE === M.close && OPEN_TEXT === M.openText,
@@ -168,8 +184,13 @@ try {
     legacyCount: legacy.length,
     legacyId: legacy[0] ? legacy[0].id : null,
     stripped: common.stripInlineBlockMarkers(full),
-    typedValue: typed.value,
-    typedCaret: typed.caret,
+    typedBefore: typedBefore.value,
+    typedAfter: typedAfter.value,
+    nestedCount: nestedBlocks.length,
+    nestedChips: nestedChips,
+    nestedText: nestedInput.value,
+    typedCaretBefore: typedBefore.caret,
+    typedCaretAfter: typedAfter.caret,
     refilledValue: refilled.value,
   });
 } catch (e) {
@@ -322,11 +343,23 @@ def main() -> int:
         "旧格式定界符没认出来（老项目会受影响）：%s" % result["legacyCount"]
     )
     assert result["stripped"] == LEAD + TEXT, "剥定界符的结果不对"
-    assert result["typedValue"] == LEAD + EXPECTED_OPEN + "你好" + EXPECTED_CLOSE, (
-        "占位符没自动消失：%r" % result["typedValue"]
+    assert result["typedBefore"] == LEAD + EXPECTED_OPEN + "你好" + EXPECTED_CLOSE, (
+        "在占位符前面打字，占位符没让位：%r" % result["typedBefore"]
+    )
+    assert result["typedAfter"] == LEAD + EXPECTED_OPEN + "你好" + EXPECTED_CLOSE, (
+        "在占位符后面打字，占位符没让位：%r" % result["typedAfter"]
+    )
+    assert result["typedCaretBefore"] == LEAD.__len__() + len(EXPECTED_OPEN) + 2, (
+        "占位符前面打字后光标位置不对：%s" % result["typedCaretBefore"]
     )
     assert EXPECTED_PLACEHOLDER in result["refilledValue"], (
         "空块没补回占位符：%r" % result["refilledValue"]
+    )
+    assert result["nestedCount"] == 2, (
+        "块套块了（插到别的块里面去了）：%r" % result["nestedText"]
+    )
+    assert result["nestedChips"] == [TEXT, EXPECTED_PLACEHOLDER], (
+        "新块没落在原块后面：%r" % result["nestedChips"]
     )
     print("[OK] 前后端定界符编码逐字一致（零宽 %d 字符）" % len(EXPECTED_OPEN))
     print("[OK] 镜像层与输入框字符完全一致（%d 字，光标不错位）" % result["valueLen"])

@@ -3072,45 +3072,51 @@ export function migrateInlineBlockMarkers(text) {
 
 /**
  * 输入框里的内联块整理：
- *   · 用户在占位符旁边打字 → 占位符顺手删掉（别让「□」混进正文）；
- *   · 块被清空 → 占位符补回去（空块也要看得见、点得到）。
+ *   · 块里**已经有字了** → 占位符是多余的，删掉（它在前面后面都删）；
+ *   · 块是空的 → 占位符补回去（空块也要看得见、点得到）。
+ *
+ * 占位符只是「这个块还空着」的标记：用户一动它（打字、粘贴），
+ * 块里就有真话了，占位符就该让位。
+ *
+ * 不靠「和上一次的值比」来定位：那样只要有别处改过值，基准就偏，
+ * 会出现「打一个字没反应、打第二个字才消失」这种怪事。
  *
  * @param {string} value 现在的文本
  * @param {number} caret 现在的光标位置
- * @param {string} previous 上一次的文本（用来定位这次改动插在哪儿）
  * @returns {{value: string, caret: number}} 整理后的文本与光标
  */
-export function normaliseInlineContent(value, caret, previous) {
+export function normaliseInlineContent(value, caret) {
   let text = String(value ?? "");
   let pos = Math.max(0, Math.min(Number(caret) || 0, text.length));
-  const before = String(previous ?? "");
-  if (before && before !== text) {
-    let head = 0;
-    const max = Math.min(before.length, text.length);
-    while (head < max && before[head] === text[head]) head += 1;
-    let tail = 0;
-    while (tail < max - head && before[before.length - 1 - tail] === text[text.length - 1 - tail]) tail += 1;
-    const removed = before.length - tail - head;
-    const inserted = text.length - tail - head;
-    if (removed === 0 && inserted > 0) {
-      /* 纯插入：占位符紧挨着插入点就把它删掉。 */
-      if (before[head] === INLINE_BLOCK_PLACEHOLDER && text[head + inserted] === INLINE_BLOCK_PLACEHOLDER) {
-        text = text.slice(0, head + inserted) + text.slice(head + inserted + 1);
-      } else if (
-        head > 0 &&
-        before[head - 1] === INLINE_BLOCK_PLACEHOLDER &&
-        text[head - 1] === INLINE_BLOCK_PLACEHOLDER
-      ) {
-        text = text.slice(0, head - 1) + text.slice(head);
-        pos = Math.max(0, pos - 1);
-      }
-    }
-  }
-  /* 空块补占位符：从后往前补，偏移才不会乱。 */
   const blocks = scanInlineBlocks(text);
   for (let index = blocks.length - 1; index >= 0; index -= 1) {
     const block = blocks[index];
-    if (block.content_end > block.content_start) continue;
+    const content = text.slice(block.content_start, block.content_end);
+    if (!content || !content.includes(INLINE_BLOCK_PLACEHOLDER)) continue;
+    /* 内容里只剩占位符 → 它就是「空」的标记，留着（空块也要看得见）。 */
+    if (!content.split(INLINE_BLOCK_PLACEHOLDER).join("").trim()) continue;
+    let rebuilt = "";
+    for (const ch of content) {
+      if (ch === INLINE_BLOCK_PLACEHOLDER) continue;
+      rebuilt += ch;
+    }
+    const cut = block.content_start;
+    text = text.slice(0, cut) + rebuilt + text.slice(block.content_end);
+    /* 光标前面删掉了几个占位符，光标就往前挪几个。 */
+    if (pos > cut) {
+      let before = 0;
+      for (let i = 0; i < Math.min(pos - cut, content.length); i += 1) {
+        if (content[i] === INLINE_BLOCK_PLACEHOLDER) before += 1;
+      }
+      pos = Math.max(cut, pos - before);
+    }
+  }
+  /* 空块补占位符：从后往前补，偏移才不会乱。 */
+  const empty = scanInlineBlocks(text);
+  for (let index = empty.length - 1; index >= 0; index -= 1) {
+    const block = empty[index];
+    const content = text.slice(block.content_start, block.content_end);
+    if (content.trim()) continue;
     const at = block.content_start;
     text = text.slice(0, at) + INLINE_BLOCK_PLACEHOLDER + text.slice(at);
     if (pos > at) pos += 1;
@@ -3310,8 +3316,6 @@ export function promptBox({
   const input = el("textarea", compact ? "h3sd-prompt h3sd-prompt-global" : "h3sd-prompt");
   input.value = value ?? "";
   input.placeholder = placeholder;
-  /** 上一次的文本：判断用户这次改动插在哪儿（占位符顺手删掉要用）。 */
-  let lastValue = input.value;
   /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
      一行起步＝34px，与下拉框、输入框等高。 */
   /* 初始行数决定空框的默认高度：textarea 默认 2 行，会比旁边的下拉框高一截。
@@ -3416,13 +3420,14 @@ export function promptBox({
     const anchor = input.selectionEnd ?? caret;
     if (anchor !== caret) return false;
     const target = blocks.find((block) => {
-      if (block.content_end > block.content_start) return false;
+      /* 只剩占位符也算空块：里面没有真话，退格就是「把这个块删掉」。 */
+      const content = input.value.slice(block.content_start, block.content_end);
+      if (content.split(INLINE_BLOCK_PLACEHOLDER).join("").trim()) return false;
       return caret > block.start && caret <= block.end;
     });
     if (!target) return false;
     event.preventDefault();
     input.value = `${input.value.slice(0, target.start)}${input.value.slice(target.end)}`;
-    lastValue = input.value;
     onChange?.(input.value);
     refresh();
     onCommit?.();
@@ -3492,10 +3497,14 @@ export function promptBox({
 
   /**
    * 在光标处插入一段文字（内联块的定界符就是这么插进去的）。
-   * 返回插入后光标应该落在的位置（相对新文本的偏移）。
+   *
+   * @param {string} text 要插入的文字
+   * @param {number|null} caretOffset 插入后光标落在哪（相对新文本）
+   * @param {number|null} at 插到哪儿（默认＝当前光标处）
+   * @returns {number} 插入后光标应该落在的位置（相对新文本的偏移）
    */
-  const insertAtCaret = (text, caretOffset = null) => {
-    const caret = input.selectionStart ?? input.value.length;
+  const insertAtCaret = (text, caretOffset = null, at = null) => {
+    const caret = at === null ? (input.selectionStart ?? input.value.length) : at;
     input.value = `${input.value.slice(0, caret)}${text}${input.value.slice(caret)}`;
     const next = caret + (caretOffset === null ? text.length : caretOffset);
     onChange?.(input.value);
@@ -3579,14 +3588,21 @@ export function promptBox({
     popup.show();
   };
 
-  input.addEventListener("input", () => {
-    /* 内联块整理：占位符顺手删掉／空块补回占位符（空块也要看得见）。 */
-    const next = normaliseInlineContent(input.value, input.selectionStart ?? 0, lastValue);
+  input.addEventListener("input", (event) => {
+    /* 输入法组字中：别动值（组字时改值会把输入法打断）。
+       组字结束浏览器还会再发一次 input，那时再整理。 */
+    if (event.isComposing) {
+      onChange?.(input.value);
+      refresh();
+      renderMenu();
+      return;
+    }
+    /* 内联块整理：块里有真话了，占位符让位；空块补回占位符（空块也要看得见）。 */
+    const next = normaliseInlineContent(input.value, input.selectionStart ?? 0);
     if (next.value !== input.value) {
       input.value = next.value;
       input.setSelectionRange(next.caret, next.caret);
     }
-    lastValue = input.value;
     onChange?.(input.value);
     refresh();
     renderMenu();
@@ -3911,8 +3927,16 @@ export function promptRowBox({
     if (!box) return null;
     const open = inlineBlockMarker(kind, blockId);
     const close = inlineBlockEndMarker(kind);
+    /* 光标在别的块**里面** → 新块插到那个块**后面**。
+       块不能套块：套了以后内层的闭定界符会被外层当成自己的，
+       内层块的参数也就没人认了（新块直接落在外块尾巴上）。 */
+    let at = box.input.selectionStart ?? box.input.value.length;
+    const inside = scanInlineBlocks(box.input.value).find(
+      (block) => at > block.start && at < block.end,
+    );
+    if (inside) at = inside.end;
     /* 中间放一个可见占位符：新插入的块一眼看得见，也能点进去直接打字。 */
-    const caret = box.insertAtCaret(open + INLINE_BLOCK_PLACEHOLDER + close, open.length);
+    const caret = box.insertAtCaret(open + INLINE_BLOCK_PLACEHOLDER + close, open.length, at);
     box.input.focus({ preventScroll: true });
     box.input.setSelectionRange(caret, caret);
     return { kind, id: blockId };
