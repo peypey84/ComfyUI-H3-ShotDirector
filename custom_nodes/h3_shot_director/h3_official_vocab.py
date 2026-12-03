@@ -298,8 +298,8 @@ VISUAL_RETENTION_DETAILS: dict[str, str] = {
 }
 
 #: 中文声线 → 英文「音色描述」（**项目口径**：官方没有给这张对照表，
-#: 但官方要求「首次出现要给足识别信息：音高／音色／语速／口音」，
-#: 所以界面上的中文档位必须能落到英文正文里）。
+#: 但官方要求「首次出现要给足识别信息」，所以界面上的中文档位必须能落到
+#: 英文正文里 —— 本项目只落地音色与情绪两项，口音／语速没有官方口径（见下）。
 DIALOGUE_VOICE_PHRASES: dict[str, str] = {
     # 「自动匹配角色」＝不额外描述音色（由主体身份短语承担）。
     "自动匹配角色": "",
@@ -327,17 +327,16 @@ DIALOGUE_EMOTION_PHRASES: dict[str, str] = {
     "低声耳语": "hushed",
 }
 
-#: 中文口音 → 英文口音描述（项目口径，同上）。
-DIALOGUE_ACCENT_PHRASES: dict[str, str] = {
-    "普通话": "with a standard Mandarin accent",
-    "粤语": "with a Cantonese accent",
-    "四川话": "with a Sichuan accent",
-    "东北话": "with a Northeastern Mandarin accent",
-    "英语": "with an English accent",
-    "日语": "with a Japanese accent",
-    "韩语": "with a Korean accent",
-    "跟随台词自动判断": "",
-}
+#: 中文口音 → 英文口音描述。
+#:
+#: **2026-11-29 移除**（连同整张表）：官方提示词指南与 MiniMax H3 官方模型卡
+#: 都没有「方言／dialect」这个设定 —— base §5.4 只把 accent 列为说话人识别
+#: 信息之一，没给任何方言词表；官方模型卡只写「稳定支持 11 种语言的对白」。
+#: 而 H3 是照台词原文念的：挂一个「四川话／东北话」下拉，只会让人以为设了
+#: 就会说出方言，实际不会。方言要靠台词原文自己写成方言。
+#:
+#: 官方要求「首次出现给足识别信息」的部分，由 DIALOGUE_VOICE_PHRASES（音色）
+#: 与 DIALOGUE_EMOTION_PHRASES（语气）承担。
 
 #: 台词类型（官方 base §4.4「Speakers, Dialogue, and Singing」）。
 DIALOGUE_KINDS: dict[str, str] = {
@@ -869,7 +868,6 @@ __all__ = [
     "CONTINUITY_LABELS",
     "CONTINUITY_PHRASES",
     "DEFAULT_SUBJECT_CATEGORY",
-    "DIALOGUE_ACCENT_PHRASES",
     "DIALOGUE_EMOTION_PHRASES",
     "DIALOGUE_KINDS",
     "DIALOGUE_LANGUAGES",

@@ -137,6 +137,94 @@ def _shot_prefix(project: Mapping[str, Any], index: int, profile: Any) -> str:
     )
 
 
+def _output_record_paths(state: Mapping[str, Any], previous_index: int) -> list[str]:
+    """成片账本里「上一镜」的可用路径，按时间从新到旧。
+
+    账本是最后一道回退：``last_output`` 指向的文件被删掉之后（清理旧 Take、
+    或换了机器），仍然可能有一条更新的 Take 躺在磁盘上。
+    """
+
+    try:
+        from . import control_desk_outputs as outputs
+
+        project = str((state.get("project") or {}).get("name") or "")
+        records = outputs.recent_outputs(project=project)
+    except Exception:  # noqa: BLE001 - 账本坏了不该拦住建图，后面还有报错兜底
+        return []
+    paths: list[str] = []
+    for record in records:
+        if int(record.get("shot_index") or 0) != int(previous_index):
+            continue
+        path = str(record.get("path") or "").strip()
+        if path and path not in paths:
+            paths.append(path)
+    return paths
+
+
+def _resolve_previous_output(
+    state: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    previous_index: int,
+) -> tuple[str, str]:
+    """这一镜要承接的上一镜成片：返回 ``(路径, 来源说明)``。
+
+    优先级（**每一层都要求文件真实存在**，不存在的直接跳过）：
+
+    1. 本镜「续镜基准」里指定的那一个 Take；
+    2. 上一镜的 ``last_output``（最近一次落盘）；
+    3. 成片账本里该镜最新的、文件还在的那一条。
+
+    第 3 层是兜底：用户删掉旧 Take 之后，只要还有一条在，就不该让整轮生成失败。
+    """
+
+    index = int(entry.get("index") or 0)
+    continuity = (entry.get("config") or {}).get("continuity") or {}
+    chosen = continuity.get("prev_output") if isinstance(continuity, Mapping) else None
+    chosen = chosen if isinstance(chosen, Mapping) else {}
+
+    candidates: list[tuple[str, str]] = []
+    overridden = str(chosen.get("path") or "").strip()
+    if overridden:
+        candidates.append((overridden, f"续镜基准指定的 {chosen.get('filename') or overridden}"))
+    filename = str(chosen.get("filename") or "").strip()
+    if filename and not overridden:
+        # 导演包跨机器带过来的只有文件名：按文件名去账本里认回本地路径。
+        for path in _output_record_paths(state, previous_index):
+            if os.path.basename(path) == filename:
+                candidates.append((path, f"续镜基准指定的 {filename}"))
+                break
+
+    shots = list(state.get("shots") or [])
+    previous_shot = shots[previous_index - 1] if previous_index <= len(shots) else {}
+    record = previous_shot.get("last_output") if isinstance(previous_shot, Mapping) else None
+    record = record if isinstance(record, Mapping) else {}
+    remembered = str(record.get("path") or "").strip()
+    if remembered:
+        candidates.append((remembered, f"镜头{previous_index}最近一次落盘的成片"))
+
+    for path, source in candidates:
+        try:
+            resolve_output_video_path(path)
+        except ValueError:
+            continue
+        return path, source
+
+    for path in _output_record_paths(state, previous_index):
+        try:
+            resolve_output_video_path(path)
+        except ValueError:
+            continue
+        return path, "成片账本里还在的最新一条"
+
+    detail = "、".join(str(path) for path, _source in candidates) or "（没有任何记录）"
+    raise ValueError(
+        f"镜头{index}需要镜头{previous_index}的成片做衔接，但找到的记录都指向已删除的文件："
+        f"{detail}。\n"
+        f"请重新生成镜头{previous_index}，或在中栏「续镜基准」里换一个 Take，"
+        f"或把镜头{index}改成「独立分镜」。"
+    )
+
+
 def _previous_tail_frame(
     graph: GraphBuilder,
     state: Mapping[str, Any],
@@ -165,18 +253,9 @@ def _previous_tail_frame(
         )
         return node.out(0)
 
-    shots = list(state.get("shots") or [])
-    previous_shot = shots[previous_index - 1] if previous_index <= len(shots) else {}
-    record = previous_shot.get("last_output") if isinstance(previous_shot, Mapping) else None
-    record = record if isinstance(record, Mapping) else {}
-    path = str(record.get("path") or "").strip()
-    if not path:
-        raise ValueError(
-            f"镜头{index}需要镜头{previous_index}的尾帧续接，"
-            f"但镜头{previous_index}不在本次生成范围内，也没有记录已保存的成片文件；"
-            f"请先生成镜头{previous_index}，或把镜头{index}改为「独立分镜」"
-        )
-    # 建图阶段就确认文件在位，避免等到出图才失败。
+    # 跨批续接：按「本镜指定 → 上一镜 last_output → 成片账本」逐个试，
+    # 第一个真实存在的文件胜出。建图阶段就确认在位，避免等到出图才失败。
+    path, _source = _resolve_previous_output(state, entry, previous_index)
     resolve_output_video_path(path)
     node = graph.node(
         "H3SD_OutputVideoLastFrame",
@@ -276,18 +355,15 @@ def _shot_weight_key(entry: Mapping[str, Any]) -> str:
 def _should_unload(policy: str, previous_key: str, next_key: str) -> bool:
     """两镜之间要不要卸载模型、清空显存。
 
-    * ``每镜都卸载``：无条件卸载；
-    * ``不卸载``：永远不卸载（旧行为）；
-    * ``自动（模式家族变化时）``：只有两镜的主模型权重不同才卸载——
-      这正是「FL2VA 与 REF2VA 同时挂载导致 OOM」的场景，
-      同族连拍则不必白白多花一次加载时间。
+    * ``每镜都卸载``（默认）：无条件卸载；
+    * ``不卸载``：永远不卸载（旧行为）。
+
+    ``自动（模式家族变化时）`` 已取消（2026-12-03）：它只在下一镜要换权重家族
+    时才卸载，而跨镜除了权重变化，成片解码与落盘同样吃显存——连续跑几镜
+    仍会顶到上限。老值在状态层已被迁成「每镜都卸载」，这里再兜一道。
     """
 
-    if policy == "不卸载":
-        return False
-    if policy == "每镜都卸载":
-        return True
-    return previous_key != next_key
+    return policy != "不卸载"
 
 
 def _shot_canvas(config: Mapping[str, Any]) -> tuple[int, int] | None:

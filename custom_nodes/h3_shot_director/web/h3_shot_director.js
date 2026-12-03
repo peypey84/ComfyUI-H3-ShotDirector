@@ -40,6 +40,7 @@ import {
   SCHEDULERS,
   SEGMENT_CONTEXT_MODE,
   INLINE_BLOCK_LABELS,
+  INLINE_BLOCK_ALPHABET,
   INDEPENDENT_CONTINUITY_MODE,
   MULTI_REF_CONTINUITY_MODE,
   FIRST_FRAME_CONTINUITY_MODE,
@@ -55,7 +56,6 @@ import {
   alertDialog,
   acceptForKind,
   allowedModesForLora,
-  accentOptions,
   amplitudeOptions,
   applyMentionActivation,
   assetGroupForKind,
@@ -93,6 +93,7 @@ import {
   hintIcon,
   hintText,
   injectStyles,
+  inlineBlockRowTimes,
   isGlobalShot,
   lipSyncOptions,
   loadProductMeta,
@@ -114,6 +115,7 @@ import {
   poolEntryById,
   projectIsNamed,
   projectMaterialSubdir,
+  projectScopedPool,
   promptBox,
   promptRowBox,
   RELEASE_VERSION,
@@ -131,6 +133,7 @@ import {
   sourceAudioSelection,
   sourceAudioTarget,
   stateSignature,
+  syncInlineBlockTimes,
   syncPromptText,
   textArea,
   textInput,
@@ -144,6 +147,7 @@ import {
   voiceStyleOptions,
   writeRunPlan,
   speedOptions,
+  stripInlineBlockMarkers,
 } from "./h3sd_common.js";
 
 import { openLibraryDialog } from "./h3sd_library.js";
@@ -303,12 +307,25 @@ function injectDeskStyles() {
     .h3sd-prompt.h3sd-prompt-global{min-height:34px}
     .h3sd-preview{margin:0 12px 12px;padding:10px;max-height:340px;overflow:auto;border:1px solid #2d424f;border-radius:8px;background:#0e171d;color:#c6d4db;font:12px/1.6 ui-monospace,Consolas;white-space:pre-wrap;word-break:break-word}
     .h3sd-inline-check{display:flex;align-items:center;gap:5px;margin-top:6px;color:var(--h3sd-muted);font-size:11px}.h3sd-inline-check input{accent-color:var(--h3sd-cyan)}
+    .h3sd-stray-note{display:flex;align-items:center;gap:8px;margin:-2px 0 6px;padding:4px 8px;border:1px solid #6b4a2a;border-radius:6px;background:#2a2015;color:#e2b071;font-size:11px}
+    .h3sd-stray-note span{flex:1;min-width:0}
+    .h3sd-stray-note button{flex:0 0 auto;font-size:11px;padding:2px 8px}
     .h3sd-toggle{align-self:start;width:38px;height:20px;border:1px solid #435866;border-radius:12px;background:#29343c;cursor:pointer;position:relative}
     .h3sd-toggle:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#788995;transition:.15s}
     .h3sd-toggle.on{background:#285f67;border-color:#4eb9c9}.h3sd-toggle.on:after{left:19px;background:#dffbff}
     .h3sd-editor{padding:16px 20px}.h3sd-modebar{display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap}
     .h3sd-mode{border:1px solid #334957;border-radius:6px;background:#16222b;color:var(--h3sd-muted);padding:7px 12px;cursor:pointer}
     .h3sd-mode.active{color:#0d151a;background:var(--h3sd-cyan);border-color:var(--h3sd-cyan);font-weight:700}
+    /* 续镜基准：紧贴模式栏的一整行（菜单名 + 下拉 + 刷新）。
+       竖向节奏和模式栏对齐，所以模式栏的下边距交给这一行来收。 */
+    .h3sd-modebar{margin-bottom:10px}
+    .h3sd-prev-take{display:flex;align-items:center;gap:8px;margin:0 0 12px;padding:6px 10px;border:1px solid #2d424f;border-radius:8px;background:#111c23}
+    .h3sd-prev-take>label{flex:none;color:var(--h3sd-muted);font-size:12px;white-space:nowrap;letter-spacing:.02em}
+    .h3sd-prev-take .h3sd-select{flex:1 1 auto;min-width:0;height:26px;padding:0 6px;font-size:12px}
+    .h3sd-prev-take .h3sd-select:disabled{color:#6f808b;background:#152028;cursor:not-allowed}
+    .h3sd-prev-take .h3sd-mini{flex:none}
+    .h3sd-prev-take-note{flex:none;color:#c08a4a;font-size:11px;white-space:nowrap}
+    .h3sd-prev-take-note:empty{display:none}
     .h3sd-take{display:flex;justify-content:space-between;align-items:end;gap:12px;margin-bottom:9px}.h3sd-take strong{font-size:16px}.h3sd-take input{width:220px}
     .h3sd-take span{color:var(--h3sd-muted);font-family:ui-monospace,Consolas;font-size:11px}
     /* 提示词框 = 透明 textarea（真正输入、真正画光标）+ 镜像高亮层（画可见文字）。
@@ -1278,8 +1295,12 @@ function openWorkbench(node, state, refreshEntry) {
     return state.globals?.audio_mode === AUDIO_MODE_MUTE;
   };
 
-  /** 全局提示词里可用的 @素材：素材池里的全部条目。 */
-  const globalMentions = () => (state.materials.pool ?? []).map((entry) => ({
+  /**
+   * 全局提示词里可用的 @素材：**当前项目**素材池里的条目。
+   *
+   * 别的项目的素材一律不出现 —— 换了项目还 @ 得到旧项目的素材，成片就会串素材。
+   */
+  const globalMentions = () => projectScopedPool(state).map((entry) => ({
     ...entry,
     // 高亮按规范化别名匹配，和运行期的别名表是同一个名字。
     alias: `@${aliasKey(aliasWithoutAt(entry.alias))}`,
@@ -1296,7 +1317,7 @@ function openWorkbench(node, state, refreshEntry) {
     if (!tokens.size) return false;
     let touched = false;
     for (const shotItem of state.shots) {
-      for (const entry of state.materials.pool ?? []) {
+      for (const entry of projectScopedPool(state)) {
         const alias = aliasKey(aliasWithoutAt(entry.alias));
         if (!tokens.has(alias) && !tokens.has(aliasKey(entry.filename))) continue;
         // 走统一的开启入口：开启顺序＝槽位顺序＝运行期的 <Picture N> 编号顺序。
@@ -1361,7 +1382,7 @@ function openWorkbench(node, state, refreshEntry) {
     state.ui.focus_index = next;
     state.ui.active_shot = shot()?.id ?? "";
     renderTrack();
-    renderEditor();
+    renderEditor({ resetScroll: true });
     renderAssets();
     renderInspector();
     save();
@@ -1428,6 +1449,7 @@ function openWorkbench(node, state, refreshEntry) {
     renderInspector();
     updateDirtyBadge();
     node.__h3sdPullOutputRecords?.("", clean);
+    void reloadOutputTakes(clean);
   };
 
   /** 用一份新状态整体替换当前状态（原地改同一个对象，入口卡片才不会停在旧状态上）。 */
@@ -1526,16 +1548,19 @@ function openWorkbench(node, state, refreshEntry) {
     state.ui.focus_index = activeIndex;
     state.ui.active_shot = state.shots[activeIndex - 1]?.id ?? "";
     clearShotOutputs(state);
+    // 成片索引也跟着换项目：「续镜基准」不能列上一个项目的 Take。
+    node.__h3sdOutputTakes = [];
     baselineState = cloneState(state);
     baselineSignature = stateSignature(state);
     projectInput.value = name;
     save();
     renderTrack();
-    renderEditor();
+    renderEditor({ resetScroll: true });
     renderAssets();
     renderInspector();
     updateDirtyBadge();
     node.__h3sdPullOutputRecords?.("", name);
+    void reloadOutputTakes(name);
     await loadProjects();
   };
 
@@ -1569,11 +1594,12 @@ function openWorkbench(node, state, refreshEntry) {
     baselineSignature = stateSignature(state);
     save();
     renderTrack();
-    renderEditor();
+    renderEditor({ resetScroll: true });
     renderAssets();
     renderInspector();
     updateDirtyBadge();
     node.__h3sdPullOutputRecords?.("", name);
+    void reloadOutputTakes(name);
     await loadProjects();
   };
 
@@ -1682,7 +1708,7 @@ function openWorkbench(node, state, refreshEntry) {
     baselineState = cloneState(state);
     baselineSignature = stateSignature(state);
     renderTrack();
-    renderEditor();
+    renderEditor({ resetScroll: true });
     renderAssets();
     renderInspector();
     save();
@@ -1704,6 +1730,9 @@ function openWorkbench(node, state, refreshEntry) {
   projectBox.append(projectInput, projectSelect, projectNewButton, projectSaveButton, projectDeleteButton, projectDirtyBadge);
   topLeft.append(kicker, title, version, shotId, projectBox);
   loadProjects();
+  // 进工作台就重扫一次成片库：让「续镜基准」列出的都是磁盘上真有的 Take
+  //（上次退出后手工删掉/加进去的成片也一并认回来）。
+  void reloadOutputTakes(state.project?.name ?? "", { rebuild: true });
   /**
    * 基线初始化：当前项目如果有已保存的快照，就以那份快照为准
    *（界面上的设置与「最后一次保存」之间的差异才算未保存）。
@@ -1802,40 +1831,59 @@ function openWorkbench(node, state, refreshEntry) {
     }
   });
   exportPackButton.title = "把当前项目的成品导演稿与参考素材打成一个 .h3sdpack.zip";
-  // 「清空」：整个工作台回到默认的空白状态。
+  // 「清空」：把工作台**内容**清成空白，但**不清除当前项目**。
   // 为什么单独给一个按钮：改项目名只换名字，分镜、提示词、素材池都还在原地；
   // 真要推倒重来的时候，得有一个入口把它们一次清干净——而且动手前必须先问一句。
+  // 为什么保留项目：项目名是成片目录、项目快照与素材归属的锚点，
+  // 顺手把它抹回「待命名项目」等于把用户从当前项目里踢出去，
+  // 清完还得重新起名、重新保存才能继续干活。
   async function clearWorkbench() {
+    // 有名字的项目才谈得上「保留项目」；待命名项目本来就无主，照旧清成空白。
+    const projectName = normalizeProjectName(state.project?.name);
+    const keepProject = Boolean(projectName);
     const confirmed = await confirmDialog({
-      title: "清空工作台",
+      title: keepProject ? `清空「${projectName}」的内容` : "清空工作台",
       message: [
-        "整个工作台会回到默认的空白状态：",
+        keepProject
+          ? `工作台内容会清成空白，但仍留在「${projectName}」这个项目里：`
+          : "整个工作台会回到默认的空白状态：",
         "· 分镜只保留 1 个空镜头，现在这些分镜的提示词与素材绑定全部消失",
         "· 全局提示词清空",
         "· 素材池清空（只断引用，不动磁盘文件）",
-        "· 项目名回到「待命名项目」（未命名不能生成）",
+        keepProject
+          ? `· 项目名保留为「${projectName}」（不会回到「${PENDING_PROJECT_LABEL}」）`
+          : "· 项目名回到「待命名项目」（未命名不能生成）",
         "",
         "磁盘上的素材文件、服务器上已有的成片记录都不会被删除。",
-        "这一步不可撤销，确定要清空吗？",
-      ].join("\n"),
+        keepProject
+          ? "服务器上已保存的项目文件还是旧内容：点「保存项目」才会被这次清空覆盖；不保存就关掉，旧内容会回来。"
+          : "",
+        keepProject ? "确定要清空这个项目的内容吗？" : "这一步不可撤销，确定要清空吗？",
+      ].filter(Boolean).join("\n"),
       confirmText: "清空",
     });
     if (!confirmed) return;
     // 原地改同一个 state 对象：工作台内外都指着它，
     // 换成新对象的话入口卡片会停在旧状态上。
     const fresh = defaultState();
+    // 保留项目身份（名字、集数、场次都跟着留着）：清的是内容，不是项目。
+    if (keepProject) fresh.project = cloneState(state.project);
     Object.keys(state).forEach((key) => delete state[key]);
     Object.assign(state, fresh);
     resetDrawerStates();
     activeIndex = 1;
     assetTab = "images";
     assetNotice = "";
-    projectInput.value = fresh.project.name;
-    // 清空后的状态就是新的基线（没有项目名，也没有可保存的项目）。
-    baselineState = cloneState(state);
-    baselineSignature = stateSignature(state);
+    projectInput.value = state.project.name;
+    if (!keepProject) {
+      // 待命名项目没有可保存的项目文件，清空后的状态直接作为新基线。
+      baselineState = cloneState(state);
+      baselineSignature = stateSignature(state);
+    }
+    // 保留了项目时基线不动：服务器上那份快照还是旧内容，
+    // 角标如实显示「未保存」，让用户自己决定什么时候点「保存项目」覆盖它。
     renderTrack();
-    renderEditor();
+    renderEditor({ resetScroll: true });
     renderAssets();
     renderInspector();
     save();
@@ -1843,7 +1891,7 @@ function openWorkbench(node, state, refreshEntry) {
     await loadProjects();
   }
   const clearButton = button("h3sd-danger", "清空", clearWorkbench);
-  clearButton.title = "把整个工作台恢复成默认的空白状态（分镜只留 1 个）";
+  clearButton.title = "把工作台内容清成空白（分镜只留 1 个），保留当前项目";
   const importPackButton = button("", "导入导演包", async () => {
     // 未命名项目不导入：导入的内容要并入某个项目，素材也要落到项目子目录。
     if (!projectIsNamed(state)) {
@@ -1864,7 +1912,7 @@ function openWorkbench(node, state, refreshEntry) {
         applyGlobalMentions();
         activeIndex = Math.min(Math.max(1, Number(state.ui?.focus_index) || 1), state.shots.length);
         renderTrack();
-        renderEditor();
+        renderEditor({ resetScroll: true });
         renderAssets();
         renderInspector();
         save();
@@ -1918,7 +1966,7 @@ function openWorkbench(node, state, refreshEntry) {
       items: [
         "主模型、语言核心、视觉核心、声音核心：从没选过时自动填入目录里第一个匹配项（内核默认优先）；目录里一个都没有时面板顶部会挂红色横幅，并且不让开始生成。",
         "Turbo 加速权重按家族分两个下拉（多参一个、其余四种模式一个），默认不挂：不挂就按参数里的步数跑；挂上之后步数超过权重上限会自动按上限跑。",
-        "「每镜结束卸载模型」：自动＝只有下一镜要换权重家族才卸载并清显存；每镜都卸载＝最稳也最慢；不卸载＝保持旧行为。",
+        "「每镜结束卸载模型」：默认每镜都卸载（最稳）；不卸载＝权重常驻显存，只建议单镜或显存富余时用。",
         "面板底部的文件清单列出这一趟真正会加载的模型，并标出是用户选择还是内核默认。",
       ],
     },
@@ -2715,7 +2763,8 @@ function openWorkbench(node, state, refreshEntry) {
       if (entry) boundRows.push({ entry, index });
     }
     const boundIds = new Set(boundRows.map((item) => item.entry.id));
-    const rest = (state.materials?.pool ?? []).filter(
+    // 只列**当前项目**的素材：别的项目的素材换了项目就不该再出现。
+    const rest = projectScopedPool(state).filter(
       (entry) => (entry.kind ?? "image") === kind && !boundIds.has(entry.id),
     );
     if (!boundRows.length && !rest.length) {
@@ -2765,11 +2814,20 @@ function openWorkbench(node, state, refreshEntry) {
       : "按当前参数生成选中的镜头";
   };
 
-  function renderEditor() {
+  /**
+   * 重画中栏（编辑区）。
+   *
+   * `options.resetScroll`：整栏内容被**换掉**时（切镜头、换项目、导入导演包）回到栏顶；
+   * 只是改了一个设置（背景声与配乐、镜头模式、全局档）时**保持原来的滚动位置** ——
+   * 整栏重画会先把内容清空，scrollTop 随之归 0，用户改完设置就被弹回栏顶。
+   */
+  function renderEditor(options) {
     const current = shot();
     if (!current) return;
     /* 编辑区要整个换掉了：先把还开着的浮层菜单收掉，别留下没人管的孤儿菜单。 */
     closeAllOverlays();
+    // 改前记住，改后还原（内容重新铺好之后高度才准）。
+    const keepScroll = options?.resetScroll ? 0 : editor.scrollTop;
     editor.replaceChildren();
 
     // 模式栏：五个模式**永远都能点**（模式优先语义）。
@@ -2807,6 +2865,11 @@ function openWorkbench(node, state, refreshEntry) {
       modebar.append(modeButton);
     }
     editor.append(modebar);
+    // 续镜基准：紧贴模式栏的一整行（菜单名 + 下拉 + 刷新），只承接上一镜。
+    // 镜头 1 没有上一镜，这一行不出现；不是续镜档位时置灰并说明。
+    node.__h3sdRefreshTakeBar = null;
+    const prevTakeBar = buildPrevTakeBar(current);
+    if (prevTakeBar) editor.append(prevTakeBar);
     if (editorNotice) {
       const notice = el("div", "h3sd-notice info h3sd-editor-notice");
       notice.append(el("span", "", editorNotice));
@@ -2923,12 +2986,17 @@ function openWorkbench(node, state, refreshEntry) {
     editor.append(shotHead);
     const shotDuration = shotDurationSeconds(current, state.globals);
     // 行提示词按本镜时长摆正（首行 0、末行＝时长、相邻行首尾相接）。
-    current.prompt_rows = normalizePromptRows(current.prompt_rows, shotDuration);
-    current.prompt_text = syncPromptText(current.prompt_rows);
+    // 摆正的同时，台词块／画面文字块的秒数也跟着摆正：
+    // 块写在哪一行，就属于那一行的时间段 —— 时长一改，浮框里的秒数必须跟着变。
+    const previousRows = current.prompt_rows ?? [];
+    const nextRows = normalizePromptRows(previousRows, shotDuration);
+    current.prompt_rows = nextRows;
+    current.prompt_text = syncPromptText(nextRows);
+    syncInlineBlockTimes(current, previousRows, nextRows);
     // 逐镜作用域的 @ 候选：**主体在前、素材在后**（用户已定）。
     const shotScopeCandidates = () => [
       ...subjectMentions(state, current),
-      ...(state.materials?.pool ?? []),
+      ...projectScopedPool(state),
     ];
 
     // ── 内联块：台词块／画面文字块 ───────────────────────────────────────
@@ -2955,7 +3023,6 @@ function openWorkbench(node, state, refreshEntry) {
           language: "Auto",
           voice: "自动匹配角色",
           emotion: "自然",
-          accent: "普通话",
           timbre_audio: "",
           lip_sync: "自然同步（推荐）",
           continuity: "",
@@ -2963,6 +3030,12 @@ function openWorkbench(node, state, refreshEntry) {
           end: shotDuration,
           context: "",
         };
+        // 块写在哪一行，秒数就从哪一行取（默认不是整镜时长）。
+        const times = inlineBlockRowTimes(current.prompt_rows, String(id));
+        if (times) {
+          item.start = times.start;
+          item.end = times.end;
+        }
         inlineBlocks.push(item);
       }
       return item;
@@ -3097,6 +3170,11 @@ function openWorkbench(node, state, refreshEntry) {
           field(
             "语言",
             select(dialogueLanguageOptions(), params.language, (value) => setParam("language", value)),
+            {
+              hint:
+                "官方只认语言标签，没有方言开关：想让角色说四川话／东北话，" +
+                "把台词原文本身写成方言 —— 模型是照台词念的。",
+            },
           ),
           field(
             "声线",
@@ -3107,10 +3185,6 @@ function openWorkbench(node, state, refreshEntry) {
             select(voiceEmotionOptions(), params.emotion, (value) => setParam("emotion", value)),
           ),
           field(
-            "口音",
-            select(accentOptions(), params.accent, (value) => setParam("accent", value)),
-          ),
-          field(
             "音色来源",
             select(timbreOptions, params.timbre_audio, (value) => setParam("timbre_audio", value)),
             {
@@ -3118,10 +3192,8 @@ function openWorkbench(node, state, refreshEntry) {
                 "复用某一路参考声音当说话人的音色来源：官方会在正文、定义句、保留句三处同时写明这一路。",
             },
           ),
-          field(
-            "口型与声音优先级",
-            select(lipSyncOptions(), params.lip_sync, (value) => setParam("lip_sync", value)),
-          ),
+          // 「口型与声音优先级」已取消（2026-12-02）：官方提示词没有这一维度，
+          // 档位存了也不会进提示词。老包里的值仍然原样保留，只是不再提供入口。
           field(
             "跨切镜延续",
             select(continuityPhraseOptions(), params.continuity, (value) => setParam("continuity", value)),
@@ -3247,8 +3319,11 @@ function openWorkbench(node, state, refreshEntry) {
       mentions: () => shotMentions(state, current),
       candidates: () => shotScopeCandidates(),
       onChange: (rows) => {
+        // 行边界一挪，块里的秒数跟着挪（台词块／画面文字块都写在某一行里）。
+        const previousRows = current.prompt_rows ?? [];
         current.prompt_rows = rows;
         current.prompt_text = syncPromptText(rows);
+        syncInlineBlockTimes(current, previousRows, rows);
         const touched = applyMentionActivation(state, current);
         if (touched.length) renderAssets();
         save();
@@ -3313,6 +3388,17 @@ function openWorkbench(node, state, refreshEntry) {
     bindDrawer(previewDrawer, { key: "preview", defaultOpen: false, shotId: current.id });
     const previewOutput = el("pre", "h3sd-preview");
     previewOutput.textContent = "点下面的按钮，看看这一镜最终会送进 H3 的提示词。";
+    /* 复制预览时把零宽结构字符剥掉：预览是给人看的、也是粘回提示词框的干净文本。
+       不剥的话，失效的块定界符会被复制回正文，越滚越多。 */
+    previewOutput.addEventListener("copy", (event) => {
+      const clipboard = event.clipboardData;
+      if (!clipboard) return;
+      const selected = String(window.getSelection?.()?.toString() ?? "");
+      const source = selected || previewOutput.textContent;
+      if (!INLINE_BLOCK_ALPHABET.some((symbol) => source.includes(symbol))) return;
+      clipboard.setData("text/plain", stripInlineBlockMarkers(source));
+      event.preventDefault();
+    });
     const previewTools = el("div", "h3sd-drawer-grid");
     previewTools.append(button("h3sd-btn", "预览本镜最终提示词", () => refreshPromptPreview(previewOutput)));
     previewDrawer.append(previewTools, previewOutput);
@@ -3362,7 +3448,8 @@ function openWorkbench(node, state, refreshEntry) {
     focusBox.refresh();
 
     // ── 背景声与配乐（按官方口径分四段） ─────────────────────────────
-    // A 本镜声音：与右栏「分镜参数 → 声音模式」是**同一个字段**的两个入口。
+    // A 本镜声音：**只读**。设置入口统一到「全局声音模式」与右栏「分镜参数 → 声音模式」
+    //     （不勾＝跟随全局），抽屉里不再放第二个入口。
     // B/C 就是官方三段式的第 2、3 段（overall_soundscape / non_diegetic_music），
     //     官方句数分别是 1–4 与 1–3，超了只提醒不阻断。
     // D 参考声音：逐路 <Audio N> 的官方保留四档（视频原声锁 fully_copy）。
@@ -3372,30 +3459,26 @@ function openWorkbench(node, state, refreshEntry) {
     bindDrawer(soundDrawer, { key: "sound", defaultOpen: false, shotId: current.id });
     const soundGrid = el("div", "h3sd-drawer-grid");
 
-    // ---- A. 本镜声音 ----
+    // ---- A. 本镜声音（只读：设置统一在全局与右栏「分镜参数」） ----
     const muted = isShotMuted(current);
     const ownAudioMode = current.production?.audio_mode ?? null;
     const effectiveMode = String(
       ownAudioMode ?? state.globals?.audio_mode ?? AUDIO_MODE_GENERATE,
     );
-    const modeSelect = select(
-      // 抽屉里不列「跟随全局」：值等于全局就是跟随（写 null），改成别的值才算本镜自定义。
-      AUDIO_MODE_OPTIONS,
-      effectiveMode,
-      (next) => {
-        const value = String(next || AUDIO_MODE_GENERATE);
-        current.production.audio_mode = value === state.globals?.audio_mode ? null : value;
-        current.production.mute = current.production.audio_mode === null
-          ? null
-          : current.production.audio_mode === AUDIO_MODE_MUTE;
-        save();
-        renderInspector();
-        renderEditor();
-      },
+    /**
+     * 本镜声音模式在抽屉里**只读**。
+     *
+     * 同一个字段两个入口，改一处另一处要跟着重画，很容易两边显示不一致。
+     * 现在设置只有两个地方：全局那一档在「全局设定 → 全局声音模式」，
+     * 逐镜那一档在右栏「分镜参数 → 声音模式」（不勾「跟随全局」＝本镜自己定）。
+     */
+    const modeNote = el("p", "h3sd-audio-note h3sd-span-all");
+    modeNote.append(
+      document.createTextNode(
+        `本镜声音：${audioModeLabel(effectiveMode)}（${ownAudioMode ? "本镜自己定" : "跟随全局"}）。` +
+          "改设置：右栏「分镜参数 → 声音模式」；全局那一档在「全局设定 → 全局声音模式」。",
+      ),
     );
-    const modeField = field("本镜声音", modeSelect, {
-      hint: "这一镜最终要不要声音。和右栏「分镜参数 → 声音模式」是同一个字段：这里改了，右栏那行会自动勾上「覆盖」。\n与全局声音模式相同＝跟随全局（全局改了本镜会跟着变）；改成别的值＝本镜单独设定。\n生成声音＝模型连音轨一起生成；使用原声＝拿参考视频原声或参考声音当音轨；静音＝输出无音轨 mp4。",
-    });
 
     // A 段里依赖素材的那部分（原声轨下拉 / 告警）单独放进一个容器：
     // display:contents 让它不产生额外盒子，子项仍落在 soundGrid 的两列里，
@@ -3617,7 +3700,7 @@ function openWorkbench(node, state, refreshEntry) {
     // ---- 按「本镜声音」决定抽屉里出现哪几段（界面藏起来的，后端也不再消费） ----
     if (muted) {
       soundGrid.append(
-        modeField,
+        modeNote,
         el(
           "p",
           "h3sd-audio-note h3sd-span-all",
@@ -3625,9 +3708,9 @@ function openWorkbench(node, state, refreshEntry) {
         ),
       );
     } else if (effectiveMode === AUDIO_MODE_SOURCE) {
-      soundGrid.append(modeField, sourceAudioBox, audioMarksField);
+      soundGrid.append(modeNote, sourceAudioBox, audioMarksField);
     } else {
-      soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField);
+      soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField);
     }
     soundDrawer.append(soundGrid);
 
@@ -3816,6 +3899,8 @@ function openWorkbench(node, state, refreshEntry) {
     editor.append(previewDrawer);
     // 状态可能刚变过（改衔接方式、改模式、改全局档）：重算一次冲突锁定。
     lockRunButtonOnConflict();
+    // 内容重新铺好之后再把滚动位置放回去（高度这时才算得准）。
+    editor.scrollTop = keepScroll;
   }
 
   /**
@@ -3972,6 +4057,27 @@ function openWorkbench(node, state, refreshEntry) {
   }
 
   /** 「本镜覆盖」的一行：读写 production 里的字段。 */
+  /**
+   * 有没有挂上 Turbo 权重。
+   *
+   * 挂上之后运行期会把采样固定成 euler + simple（步数也会按上限压），
+   * 界面的「生成策略」这时是不生效的——必须在旁边说清楚，
+   * 否则用户改了策略却看不出任何变化，会以为参数坏了。
+   *
+   * @returns {boolean}
+   */
+  function turboMounted() {
+    const files = state.globals?.model_files ?? {};
+    return Boolean(
+      String(files.lora_ref2va ?? "").trim() || String(files.lora_fl2va ?? "").trim(),
+    );
+  }
+
+  /** 生成策略这一项在「挂了 Turbo」与「没挂」时的说明。 */
+  const SCHEDULER_HINT_TURBO =
+    "已挂 Turbo 权重：运行期固定用 euler + simple 采样，这一项会被忽略（不会报错，也不会提醒）。"
+    + "想改调度器，先在「模型」面板把 Turbo 权重改成「不挂」。";
+
   function overrideControl(label, key, control, parse, format, options = {}) {
     const current = shot();
     const production = current.production ?? (current.production = {});
@@ -4150,6 +4256,187 @@ function openWorkbench(node, state, refreshEntry) {
     return block;
   }
 
+  /**
+   * 把成片库索引读进内存（「续镜基准」的候选来源）。
+   *
+   * 只读**磁盘上真实存在**的成片：账本里会留着已经删掉的 Take，
+   * 选它只会在建图时炸「成片文件不存在」，所以候选一律以扫描结果为准。
+   *
+   * @param {string} project 项目名；空串＝全部项目
+   * @param {object} [options]
+   * @param {boolean} [options.rebuild] 先让服务端重扫输出目录（「刷新」按钮 / 进面板时）
+   * @returns {Promise<boolean>} 是否读成功
+   */
+  async function loadOutputTakes(project, { rebuild = false } = {}) {
+    try {
+      if (rebuild) await h3sdPost("/h3sd/library/rebuild", {});
+      const query = new URLSearchParams();
+      if (project) query.set("project", String(project));
+      const payload = await h3sdGet(`/h3sd/library/entries?${query.toString()}`);
+      node.__h3sdOutputTakes = Array.isArray(payload?.entries) ? payload.entries : [];
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** 重读索引并让「续镜基准」就地换一批候选（不重画整块面板）。 */
+  async function reloadOutputTakes(project, { rebuild = false } = {}) {
+    const ok = await loadOutputTakes(project, { rebuild });
+    node.__h3sdRefreshTakeBar?.();
+    return ok;
+  }
+  // 一镜出片之后（工作台之外的回调）也能触发重扫，让新 Take 立刻可选。
+  node.__h3sdReloadTakes = reloadOutputTakes;
+
+  /**
+   * 上一镜在磁盘上的全部 TAKE 成片（最新在前，同一文件只留一条）。
+   *
+   * @param {number} index 上一镜的序号（1 起）
+   */
+  function previousShotTakes(index) {
+    const project = String(state.project?.name ?? "");
+    const rows = Array.isArray(node.__h3sdOutputTakes) ? node.__h3sdOutputTakes : [];
+    const seen = new Set();
+    return rows
+      .filter((record) => Number(record?.shot_index) === index)
+      .filter((record) => !project || String(record.project || "") === project)
+      .sort(
+        (a, b) =>
+          Number(b?.mtime || 0) - Number(a?.mtime || 0)
+          || Number(b?.take || 0) - Number(a?.take || 0),
+      )
+      .filter((record) => {
+        const key = String(record?.relative_path || record?.filename || "");
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+  }
+
+  /** 一条成片的显示文案：Take2 · 8.0s · 01:35。 */
+  function describeTake(record) {
+    const take = Number(record?.take) || 0;
+    const stamp = String(record?.modified_at || record?.at || "");
+    const time = stamp.length >= 16 ? stamp.slice(11, 16) : "";
+    const seconds = String(record?.filename || "").match(/_(\d+(?:\.\d+)?)s_/);
+    const parts = [take ? `Take${take}` : "成片"];
+    if (seconds) parts.push(`${seconds[1]}s`);
+    if (time) parts.push(time);
+    return parts.join(" · ");
+  }
+
+  /**
+   * 「续镜基准」：菜单名 + 下拉 + 刷新，整行排在模式栏下面（中栏顶部）。
+   *
+   * 下拉里**只有上一镜的 TAKE 成片**（磁盘上真有的那些，最新在前）；
+   * 默认选中最新那一条＝不写死（`prev_output` 存 null），以后多出一个 Take
+   * 就自动接新的那个；只有手动选了旧 Take 才写死。
+   * 「刷新」重扫输出目录 → 换掉这批候选，不用退出重进工作台。
+   *
+   * 它真正生效的场景是「上一镜不在本次生成范围」（跨批续接）：
+   * 同批生成时上一镜的画面就在内存里，比任何磁盘成片都新，这一项被忽略。
+   *
+   * @param {object} current 当前分镜
+   * @returns {HTMLElement|null} 镜头 1 没有上一镜，返回 null
+   */
+  function buildPrevTakeBar(current) {
+    if (activeIndex <= 1) return null;
+
+    const bar = el("div", "h3sd-prev-take");
+    const label = el("label", "", "续镜基准");
+    label.title = "本镜承接上一镜的哪一个成片";
+    const control = select([], "", (value) => applyTake(value));
+    const refreshButton = button("h3sd-mini", "刷新", () => refreshTakes());
+    refreshButton.title = "重新扫描输出目录，刷新「上一镜的 TAKE 成片」列表";
+    const note = el("span", "h3sd-prev-take-note");
+
+    /** 选中项写回状态。选「最新那一条」＝不指定（跟着最新走）。 */
+    function applyTake(value) {
+      const path = String(value || "").trim();
+      const takes = previousShotTakes(activeIndex - 1);
+      const newest = String(takes[0]?.relative_path || takes[0]?.filename || "");
+      if (!path || path === newest) {
+        // 选中最新＝不写死：以后多出一个 Take，这一镜自动接新的那个。
+        current.continuity.prev_output = null;
+        save();
+        return;
+      }
+      const record = takes.find((item) => String(item.relative_path || item.filename || "") === path);
+      current.continuity.prev_output = {
+        filename: record?.filename ?? path.split("/").pop() ?? "",
+        path,
+        take: Number(record?.take) || 0,
+      };
+      save();
+    }
+
+    /** 把当前候选写进下拉（只换选项，不动整块面板）。 */
+    function fill() {
+      const takes = previousShotTakes(activeIndex - 1);
+      const stored = current.continuity?.prev_output ?? null;
+      const storedPath = String(stored?.path || "").trim();
+      const paths = takes.map((record) => String(record.relative_path || record.filename || ""));
+      // 选过的那条已经不在磁盘上：留一条占位，别让下拉显示成空值、用户以为没选中。
+      const broken = Boolean(storedPath) && !paths.includes(storedPath);
+      control.replaceChildren();
+      if (!takes.length) {
+        const option = el("option");
+        option.value = "";
+        option.textContent = "上一镜还没有成片";
+        control.appendChild(option);
+      }
+      for (const [index, record] of takes.entries()) {
+        const option = el("option");
+        option.value = paths[index];
+        option.textContent = describeTake(record);
+        control.appendChild(option);
+      }
+      if (broken) {
+        const option = el("option");
+        option.value = storedPath;
+        option.textContent = `Take${stored?.take || "?"}（文件已不在）`;
+        control.appendChild(option);
+      }
+      // 没指定（或指定的那条不在了）就选最新一条：默认永远是「最新」。
+      control.value = storedPath && paths.includes(storedPath) ? storedPath : paths[0] ?? "";
+      if (broken) control.value = storedPath;
+      // 独立分镜＝硬切，这一项选了也不会被读；置灰并说明，别让人白选。
+      const independent =
+        effectiveContinuityMode(state, current, activeIndex) === INDEPENDENT_CONTINUITY_MODE;
+      control.disabled = independent || !takes.length;
+      note.textContent = independent ? "本镜是独立分镜，这一项不生效" : broken ? "选中的成片已删除" : "";
+    }
+
+    async function refreshTakes() {
+      refreshButton.disabled = true;
+      refreshButton.textContent = "刷新中…";
+      const project = String(state.project?.name ?? "");
+      const ok = await reloadOutputTakes(project, { rebuild: true });
+      refreshButton.disabled = false;
+      refreshButton.textContent = "刷新";
+      if (!ok) {
+        await alertDialog({
+          title: "刷新成片库失败",
+          message: "刷新成片库失败：没能读到输出目录。请确认 ComfyUI 服务正常后再试。",
+        });
+        return;
+      }
+      // 成片库面板与右栏「本镜成片」读的是同一份索引，一起刷新。
+      node.__h3sdShotDeskRenderResults?.();
+      node.__h3sdPullOutputRecords?.("", project);
+    }
+
+    fill();
+    bar.append(label, control, note, refreshButton);
+    // 切项目 / 刷新 / 账本回填之后，让这一行就地换候选（不动输入焦点）。
+    node.__h3sdRefreshTakeBar = fill;
+    return bar;
+  }
+
+  // 账本回填（生成结束 / 切项目）之后，让「续镜基准」的候选跟着刷新。
+  node.__h3sdRenderInspector = renderInspector;
+
   function renderInspector() {
     const current = shot();
     if (!current) return;
@@ -4265,7 +4552,9 @@ function openWorkbench(node, state, refreshEntry) {
       // 这里补上，全局与本镜才是同一套参数（用户反馈第 5 条）。
       overrideControl("生成策略", "scheduler", select(SCHEDULERS, current.production?.scheduler ?? state.globals.scheduler, () => {}), (value) => value, (value) => value, {
         hint: ownOrGlobalHint(
-          "这一镜用哪个采样调度器。不同调度器的出片质感和速度不一样。",
+          turboMounted()
+            ? SCHEDULER_HINT_TURBO
+            : "这一镜用哪个采样调度器。不同调度器的出片质感和速度不一样。",
           () => current.production?.scheduler != null,
           () => String(state.globals.scheduler ?? ""),
         ),
@@ -4384,7 +4673,9 @@ function openWorkbench(node, state, refreshEntry) {
         hint: "所有镜头默认的随机种子。填 -1＝每次随机；填 0 或别的非负数＝固定种子，每次生成结果一致，方便复现。",
       }),
       field("全局生成策略", select(SCHEDULERS, state.globals.scheduler, (value) => { state.globals.scheduler = value; save(); }), {
-        hint: "所有镜头默认的采样调度器。不同调度器的出片质感和速度不一样。",
+        hint: turboMounted()
+          ? SCHEDULER_HINT_TURBO
+          : "所有镜头默认的采样调度器。不同调度器的出片质感和速度不一样。",
       }),
       field("全局参考素材策略", select(
         // 全局这一项只有项目里存在多参镜头时才有意义。
@@ -4467,7 +4758,7 @@ function openWorkbench(node, state, refreshEntry) {
       state.globals.unload_between_shots = value;
       save();
     }), {
-      hint: "自动＝只有下一镜要换权重家族才卸载并清显存；每镜都卸载＝最稳也最慢；不卸载＝保持旧行为。",
+      hint: "每镜都卸载＝最稳（默认）：权重、成片解码与落盘都占显存，跨镜不释放就会顶到上限；不卸载＝权重常驻显存，只建议单镜或显存富余时用。",
     }));
 
     // 七个下拉：候选全部来自磁盘目录实扫。
@@ -5271,6 +5562,8 @@ function applyOutputRecord(state, item, shotIndex, token = "") {
 function attachControlDesk(node) {
   const widget = node.widgets?.find((item) => item.name === "ui_state");
   const state = mergeState(widget?.value);
+  // 成片库索引缓存：中栏「续镜基准」下拉的候选来源（由工作台重扫时写入）。
+  node.__h3sdOutputTakes = Array.isArray(node.__h3sdOutputTakes) ? node.__h3sdOutputTakes : [];
   if (widget) {
     widget.computeSize = () => [0, -4];
     widget.hidden = true;
@@ -5369,6 +5662,8 @@ function attachControlDesk(node) {
       const records = [...(payload.records ?? [])].sort(
         (a, b) => outputStamp(a?.timestamp ?? a?.at) - outputStamp(b?.timestamp ?? b?.at),
       );
+      // 「续镜基准」的候选不从这里取：账本会留着已删掉的 Take，
+      // 候选一律用磁盘扫描结果（工作台重扫时写进 __h3sdOutputTakes）。
       for (const record of records) {
         const index = Number(record.shot_index) || shotIndexFromFilename(record.filename);
         const applied = applyOutputRecord(
@@ -5390,6 +5685,9 @@ function attachControlDesk(node) {
         setWidget(node, state);
         node.__h3sdShotDeskRenderResults?.();
         refreshEntry();
+        node.__h3sdRenderInspector?.();
+        // 新成片已经落盘：重扫一次成片库，让「续镜基准」立刻能选到它。
+        void node.__h3sdReloadTakes?.(String(state.project?.name ?? ""), { rebuild: true });
       }
       return touched;
     } catch (error) {

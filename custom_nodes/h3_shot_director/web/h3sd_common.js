@@ -32,7 +32,7 @@ export let PRODUCT_VERSION = "5.0";
  * 产品版本＝状态格式第几代；发行版本＝这一包代码是哪一版。
  * 服务端 meta 给了就以它为准。
  */
-export let RELEASE_VERSION = "0.91";
+export let RELEASE_VERSION = "0.92";
 export const STYLE_ID = "h3sd-style";
 /** 问号提示图标的样式块 id。 */
 export const HINT_STYLE_ID = "h3sd-hint-style";
@@ -188,9 +188,6 @@ export const PRODUCT_META = {
   lip_sync_priorities: [
     "自然同步（推荐）", "口型优先", "声音表现优先", "不强调口型",
   ].map((value) => ({ value, label: value, zh: value })),
-  language_accents: [
-    "普通话", "粤语", "四川话", "东北话", "英语", "日语", "韩语", "跟随台词自动判断",
-  ].map((value) => ({ value, label: value, zh: value })),
   /* 官方跨切镜延续四短语（兜底，真身在后端 h3_official_vocab.CONTINUITY_PHRASES）。 */
   continuity_phrases: [
     { value: "continues seamlessly across the cut", label: "无缝跨切镜延续 · continues seamlessly across the cut", zh: "无缝跨切镜延续" },
@@ -268,7 +265,6 @@ export function applyProductMeta(meta) {
     ["voice_styles", "voice_styles"],
     ["voice_emotions", "voice_emotions"],
     ["lip_sync_priorities", "lip_sync_priorities"],
-    ["language_accents", "language_accents"],
   ].forEach(([key]) => {
     if (Array.isArray(meta[key]) && meta[key].length) PRODUCT_META[key] = meta[key];
   });
@@ -458,11 +454,14 @@ export const STEPS = [8, 10, 12, 15, 20];
 export const SCHEDULERS = ["官方基准（推荐先测）", "多参考强化（推荐成片）", "稳定对照"];
 /**
  * 一镜结束后的卸载策略（与后端 control_desk_state.UNLOAD_BETWEEN_SHOTS 一致）。
- * - 自动（模式家族变化时）：只有下一镜要换权重家族时才卸载（默认）；
- * - 每镜都卸载：每镜结束都卸载并清空显存；
- * - 不卸载：保持旧行为。
+ * - 每镜都卸载：每镜结束都卸载并清空显存（默认；本地跑片最稳）；
+ * - 不卸载：保持旧行为，权重一直挂在显存里（只建议单镜 / 显存富余时）。
+ *
+ * 「自动（模式家族变化时）」已取消（2026-12-03）：跨镜除了权重家族会变，
+ * 成片解码与落盘同样吃显存，只在换家族时才卸载仍然会顶到上限。
+ * 老项目里存的老值由后端迁移成「每镜都卸载」。
  */
-export const UNLOAD_BETWEEN_SHOTS = ["自动（模式家族变化时）", "每镜都卸载", "不卸载"];
+export const UNLOAD_BETWEEN_SHOTS = ["每镜都卸载", "不卸载"];
 export const GPU_PROFILES = [
   "自动检测GPU",
   "RTX 4090D 48GB",
@@ -1036,7 +1035,8 @@ export function poolEntryByAlias(state, token) {
   // （旧版批量导入没做归一），归一之后两边才对得上。
   const needle = aliasKey(aliasWithoutAt(token));
   if (!needle) return null;
-  const pool = state.materials?.pool ?? [];
+  // 只在**当前项目**的素材里找：别的项目的素材不该被 @ 引用激活。
+  const pool = projectScopedPool(state);
   return (
     pool.find((entry) => aliasKey(aliasWithoutAt(entry.alias)) === needle) ??
     pool.find((entry) => entry.filename === token || entry.filename === needle) ??
@@ -1228,12 +1228,14 @@ export function defaultShot(index = 1) {
     continuity: {
       // 衔接方式：null＝跟随全局（globals.continuity_mode）。
       mode: null,
-      first_frame_pool_id: "",
       // 高级多参续镜（段间引导）的参数：null＝跟随全局。
       context_frames: null,
       context_mode: null,
       context_redraw: null,
       keep_tail: null,
+      // 续镜基准：承接上一镜的哪个成片；null＝自动取最新那条。
+      // 只对本镜有意义（每镜的上一镜不同），不跟随全局。
+      prev_output: null,
     },
     // 声音与配乐：两个官方段（overall_soundscape / non_diegetic_music）
     // ＋「使用原声」用哪一路（source_audio）＋ 逐路音频保留标记覆盖（audio_markers）。
@@ -1272,6 +1274,8 @@ export function defaultShot(index = 1) {
       audios: AUDIO_ROLES.map(() => ({ ...emptySlot() })),
       first_frame: { ...emptySlot() },
       last_frame: { ...emptySlot() },
+      // 被「模式不支持参考素材」自动关掉的位：切回多参时由后端恢复。
+      auto_disabled: [],
     },
     status: "pending",
     last_output: null,
@@ -1387,8 +1391,6 @@ export function defaultState() {
       acceleration: ACCELERATIONS[0],
       // 一镜结束是否卸载模型、清空显存（默认只在权重家族变化时卸载）。
       unload_between_shots: UNLOAD_BETWEEN_SHOTS[0],
-      balance_audio_visual: true,
-      auto_fill_missing: true,
       // 全局提示词：所有镜头共用，排在各镜提示词之前。
       prompt_text: "",
       // 全局声音模式：生成声音 / 使用原声 / 静音。
@@ -1416,7 +1418,7 @@ export function defaultState() {
     },
     shots: [defaultShot(1)],
     materials: { pool: [] },
-    ui: { active_shot: "shot-1", active_asset_tab: "images", advanced_open: false, focus_index: 1 },
+    ui: { active_shot: "shot-1", active_asset_tab: "images", focus_index: 1 },
     run_plan: "all",
   };
 }
@@ -1479,6 +1481,30 @@ function mergeSound(raw = {}) {
 }
 
 /**
+ * 续镜基准的归一化：只认「文件名 / 路径 / Take 号」三样。
+ *
+ * 允许只有文件名没有路径：导演包跨机器往返时路径一定不同，
+ * 接收方按文件名去成片账本里认回本地路径。
+ *
+ * @param {object|null} raw 状态里的 continuity.prev_output
+ * @returns {{filename: string, path: string, take: number}|null}
+ */
+function mergePrevOutput(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const path = String(raw.path ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  let filename = String(raw.filename ?? "").trim().replace(/\\/g, "/");
+  filename = filename.split("/").pop() ?? "";
+  if (!filename && path) filename = path.split("/").pop() ?? "";
+  if (!filename) return null;
+  const take = Number.parseInt(raw.take, 10);
+  return {
+    filename,
+    path,
+    take: Number.isFinite(take) && take > 0 ? take : 0,
+  };
+}
+
+/**
  * 衔接方式的归一化：第五档「高级多参续镜（段间引导）」的参数也要跟着走。
  *
  * @param {object} raw 状态里的 continuity
@@ -1508,6 +1534,7 @@ function mergeContinuity(raw = {}) {
       ? Math.min(MAX_CONTEXT_REDRAW, Math.max(MIN_CONTEXT_REDRAW, redraw))
       : null;
   value.keep_tail = empty(value.keep_tail) ? null : Boolean(value.keep_tail);
+  value.prev_output = mergePrevOutput(value.prev_output);
   return value;
 }
 
@@ -1651,11 +1678,6 @@ export function voiceEmotionOptions() {
 /** 口型与声音优先级（项目口径）。 */
 export function lipSyncOptions() {
   return _plainValueOptions(PRODUCT_META.lip_sync_priorities);
-}
-
-/** 语言口音（项目口径）。 */
-export function accentOptions() {
-  return _plainValueOptions(PRODUCT_META.language_accents);
 }
 
 /** 值与文案是同一个中文词的项目档位。 */
@@ -2078,7 +2100,6 @@ export function mergeDialogue(raw) {
       subject: String(speaker?.subject ?? ""),
       voice: String(speaker?.voice ?? ""),
       emotion: String(speaker?.emotion ?? ""),
-      accent: String(speaker?.accent ?? ""),
       lines: (Array.isArray(speaker?.lines) ? speaker.lines : []).map((line) => ({
         start: line?.start === null || line?.start === undefined ? null : Number(line.start),
         end: line?.end === null || line?.end === undefined ? null : Number(line.end),
@@ -2114,7 +2135,6 @@ export function mergeInlineBlocks(raw) {
       language: String(item?.language ?? "Auto"),
       voice: String(item?.voice ?? "自动匹配角色"),
       emotion: String(item?.emotion ?? "自然"),
-      accent: String(item?.accent ?? "普通话"),
       timbre_audio: String(item?.timbre_audio ?? ""),
       lip_sync: String(item?.lip_sync ?? "自然同步（推荐）"),
       continuity: String(item?.continuity ?? ""),
@@ -2304,6 +2324,9 @@ export function mergeShot(raw, index) {
     audios: (assets.audios ?? base.assets.audios).map((slot) => mergeSlot(slot)),
     first_frame: mergeSlot(assets.first_frame),
     last_frame: mergeSlot(assets.last_frame),
+    // 这三位是被系统自动关掉的（切回多参要恢复），必须跟着状态走，
+    // 否则一次渲染就把这个记录丢了。
+    auto_disabled: Array.isArray(assets.auto_disabled) ? [...assets.auto_disabled] : [],
   };
   return {
     ...base,
@@ -2379,6 +2402,7 @@ function migrateLegacyState(raw) {
   shot.assets.audios = (assets.audios ?? []).map((slot) => importSlot(slot, "audio"));
   shot.assets.first_frame = importSlot(assets.first_frame, "image");
   shot.assets.last_frame = importSlot(assets.last_frame, "image");
+  shot.assets.auto_disabled = Array.isArray(assets.auto_disabled) ? [...assets.auto_disabled] : [];
 
   base.shots = [shot];
   base.materials = { pool };
@@ -2471,7 +2495,11 @@ export function mergeState(value) {
   // 后端校验时间轴时用的也是这三条，前端先摆正就不会被判成「不连续」。
   for (const item of base.shots) {
     const duration = shotDurationSeconds(item, base.globals);
-    item.prompt_rows = normalizePromptRows(item.prompt_rows, duration);
+    // 行时间摆正的同时，台词块／画面文字块的秒数也跟着摆正：
+    // 块写在哪一行，就属于那一行的时间段（时长一改，浮框里的秒数必须跟着变）。
+    const previousRows = item.prompt_rows;
+    item.prompt_rows = normalizePromptRows(previousRows, duration);
+    syncInlineBlockTimes(item, previousRows, item.prompt_rows);
     // 旧式可见定界符（«台词:d1»）**占宽**：框内块的前后会留一段黑空白。
     // 迁到零宽写法，块与正文严丝合缝。
     item.prompt_rows = item.prompt_rows.map((row) => ({
@@ -3071,6 +3099,103 @@ export function migrateInlineBlockMarkers(text) {
 }
 
 /**
+ * 这个块待在哪一行（按正文里的定界符找）。
+ *
+ * @param {Array} rows 分行提示词
+ * @param {string} blockId 块 id
+ * @returns {number} 行号；找不到返回 -1
+ */
+export function inlineBlockRowIndex(rows, blockId) {
+  const needle = String(blockId ?? "");
+  if (!needle) return -1;
+  const list = Array.isArray(rows) ? rows : [];
+  for (let index = 0; index < list.length; index += 1) {
+    const hit = scanInlineBlocks(list[index]?.text ?? "").find(
+      (item) => String(item?.id ?? "") === needle,
+    );
+    if (hit) return index;
+  }
+  return -1;
+}
+
+/**
+ * 块所在那一行的时间（起止秒）。
+ *
+ * @param {Array} rows 分行提示词
+ * @param {string} blockId 块 id
+ * @returns {object|null} {start, end}；找不到返回 null
+ */
+export function inlineBlockRowTimes(rows, blockId) {
+  const index = inlineBlockRowIndex(rows, blockId);
+  if (index < 0) return null;
+  const row = rows[index] ?? {};
+  const start = Number(row.start ?? 0) || 0;
+  const end = Number(row.end ?? start) || start;
+  return { start, end };
+}
+
+/**
+ * 台词块／画面文字块的秒数跟分行提示词同步。
+ *
+ * 块写在哪一行，就属于那一行的时间段。本镜时长一改、行边界一挪，
+ * 浮框里的「起始秒／结束秒」必须跟着走 —— 否则浮框还写着旧秒数，
+ * 送进 H3 的台词时间却按新时间段走，界面上对不上。
+ *
+ * 规矩：
+ *   · 块的秒数**正好等于**它原来那一行的起止 → 它是在「跟着行」，改成新行的起止；
+ *   · 用户自己填过别的秒数 → 保留用户的值，只钳制回这一行的区间里。
+ *
+ * @param {object} shot 当前分镜（原地改 shot.inline_blocks）
+ * @param {Array} oldRows 改动前的分行提示词
+ * @param {Array} newRows 改动后的分行提示词
+ * @returns {number} 改了几条
+ */
+export function syncInlineBlockTimes(shot, oldRows, newRows) {
+  const blocks = Array.isArray(shot?.inline_blocks) ? shot.inline_blocks : [];
+  if (!blocks.length) return 0;
+  const before = Array.isArray(oldRows) ? oldRows : [];
+  const after = Array.isArray(newRows) ? newRows : [];
+  let touched = 0;
+  for (let index = 0; index < after.length; index += 1) {
+    const oldRow = before[index];
+    const newRow = after[index];
+    if (!newRow) continue;
+    const newStart = Number(newRow.start ?? 0) || 0;
+    const newEnd = Number(newRow.end ?? newStart) || newStart;
+    for (const hit of scanInlineBlocks(newRow.text ?? "")) {
+      const params = blocks.find((item) => String(item?.id ?? "") === String(hit?.id ?? ""));
+      if (!params) continue;
+      const rawStart = Number(params.start);
+      const rawEnd = Number(params.end);
+      const start = Number.isFinite(rawStart) ? rawStart : newStart;
+      const end = Number.isFinite(rawEnd) ? rawEnd : newEnd;
+      const followsRow = Boolean(
+        oldRow &&
+        start === (Number(oldRow.start ?? 0) || 0) &&
+        end === (Number(oldRow.end ?? 0) || 0),
+      );
+      if (followsRow) {
+        if (params.start !== newStart || params.end !== newEnd) {
+          params.start = newStart;
+          params.end = newEnd;
+          touched += 1;
+        }
+        continue;
+      }
+      // 用户自己定过：保留用户的值，只钳制回这一行的区间里。
+      const clampedStart = Math.min(Math.max(start, newStart), newEnd);
+      const clampedEnd = Math.min(Math.max(end, clampedStart), newEnd);
+      if (params.start !== clampedStart || params.end !== clampedEnd) {
+        params.start = clampedStart;
+        params.end = clampedEnd;
+        touched += 1;
+      }
+    }
+  }
+  return touched;
+}
+
+/**
  * 输入框里的内联块整理：
  *   · 块里**已经有字了** → 占位符是多余的，删掉（它在前面后面都删）；
  *   · 块是空的 → 占位符补回去（空块也要看得见、点得到）。
@@ -3131,6 +3256,60 @@ export function stripInlineBlockMarkers(text) {
     .replace(/«[^»]*»?/g, "")
     .split(INLINE_BLOCK_PLACEHOLDER)
     .join("");
+}
+
+/**
+ * 这一段文本里有多少个**失效**的块定界符字符。
+ *
+ * 定界符是零宽的，用户看不见。编辑正文时（从别处粘贴、拆开一个块、手改文本）
+ * 很容易留下残渣：不成对的开定界符、落在块内容里的嵌套定界符。
+ * 这些字符会一路走进最终提示词（甚至钻进 ``<d>`` 里），必须能被发现。
+ *
+ * 规则与后端 ``control_desk_dialogue.strip_stray_block_markers`` **完全一致**：
+ * 合法配对的定界符不算残渣（开定界符与闭定界符保留，**块内容里的零宽字符算残渣**）。
+ *
+ * @param {string} text 文本
+ * @returns {number} 残渣字符个数
+ */
+export function strayMarkerCount(text) {
+  const source = String(text ?? "");
+  const blocks = scanInlineBlocks(source);
+  const keep = new Set();
+  for (const block of blocks) {
+    for (let index = block.start; index < block.content_start; index += 1) keep.add(index);
+    for (let index = block.content_end; index < block.end; index += 1) keep.add(index);
+  }
+  let stray = 0;
+  for (let index = 0; index < source.length; index += 1) {
+    if (keep.has(index)) continue;
+    if (INLINE_BLOCK_ALPHABET.includes(source[index])) stray += 1;
+  }
+  return stray;
+}
+
+/**
+ * 剥掉失效的块定界符残渣（合法配对的原样保留）。
+ *
+ * @param {string} text 文本
+ * @returns {string} 清理后的文本
+ */
+export function stripStrayInlineBlockMarkers(text) {
+  const source = String(text ?? "");
+  const blocks = scanInlineBlocks(source);
+  const keep = new Set();
+  for (const block of blocks) {
+    for (let index = block.start; index < block.content_start; index += 1) keep.add(index);
+    for (let index = block.content_end; index < block.end; index += 1) keep.add(index);
+  }
+  let out = "";
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index];
+    if (keep.has(index) || !INLINE_BLOCK_ALPHABET.includes(char)) {
+      out += char;
+      continue;
+    }
+  }
+  return out;
 }
 
 export function renderMentionHighlight(input, overlay, mentions) {
@@ -4024,6 +4203,8 @@ export function promptRowBox({
         onChange: (value) => {
           row.text = value;
           emit();
+          // 残渣提示要跟着打字实时刷新：不然用户打完字才知道正文里有脏字符。
+          updateNotice?.();
         },
         onCommit,
         onBlockClick,
@@ -4062,6 +4243,41 @@ export function promptRowBox({
         onRemove: () => removeRow(index),
       });
       list.appendChild(built.row);
+      /* 正文里有失效的块定界符（零宽、用户看不见）→ 挂一条提示 + 一键清理。
+         这些字符会走进最终提示词（甚至钻进 <d> 里），必须让用户能发现。 */
+      let notice = null;
+      const updateNotice = () => {
+        const count = strayMarkerCount(row.text);
+        if (!count) {
+          notice?.remove();
+          notice = null;
+          return;
+        }
+        if (!notice) {
+          notice = el("div", "h3sd-stray-note");
+          list.appendChild(notice);
+        }
+        notice.replaceChildren();
+        notice.append(
+          el(
+            "span",
+            "",
+            `这一行有 ${count} 个失效的块定界符（复制粘贴或改字留下的，会进最终提示词）`,
+          ),
+        );
+        const fix = button("h3sd-btn", "清理", () => {
+          const cleaned = stripStrayInlineBlockMarkers(row.text);
+          if (cleaned === row.text) return;
+          row.text = cleaned;
+          box.input.value = cleaned;
+          emit();
+          onCommit?.();
+          renderRows();
+        });
+        fix.title = "把这一行里失效的定界符残渣删掉（合法的块不受影响）";
+        notice.appendChild(fix);
+      };
+      updateNotice();
       rowNodes.push({ start: built.startInput, end: built.endInput });
     });
   }
@@ -4562,6 +4778,93 @@ export async function projectMaterialSubdir(project = "") {
   return String(payload?.subfolder ?? "");
 }
 
+/**
+ * 项目素材目录名（``H3ShotDirector/`` 下面那一层）。
+ *
+ * 清洗规则与后端 ``control_desk_materials.project_subdir`` **一字不差**：
+ * 非法字符换下划线 → 空白压成下划线 → 去掉首尾的 `` . _``。
+ * 两边一旦漂移，后果是「上传落在 A 目录、界面按 B 目录过滤」：素材会凭空消失。
+ * （tests/test_project_material_scope.py 会逐条比对两边。）
+ *
+ * @param {string} project 项目名
+ * @returns {string} 目录名；项目没名字时返回空串
+ */
+export function projectMaterialFolderOf(project = "") {
+  const raw = String(project ?? "").trim();
+  if (!raw) return "";
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/^[.\s_]+|[.\s_]+$/g, "");
+  return cleaned;
+}
+
+/**
+ * 素材路径属于哪个项目目录。
+ *
+ * ``H3ShotDirector/<项目>/xxx`` → ``<项目>``；
+ * ``H3ShotDirector/xxx``（旧素材，没有项目归属）与输入目录根下的文件 → 空串。
+ *
+ * @param {string} filename 相对 ComfyUI 输入目录的路径
+ * @returns {string} 项目目录名；不属于任何项目时为空串
+ */
+export function materialProjectFolder(filename = "") {
+  const path = String(filename ?? "").replaceAll("\\", "/");
+  const root = PRODUCT_META.import_subdir || PROJECT_DIRNAME;
+  if (!path.startsWith(`${root}/`)) return "";
+  const rest = path.slice(root.length + 1);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return "";
+  return rest.slice(0, slash);
+}
+
+/**
+ * 这份素材是不是当前项目的。
+ *
+ * 口径是**严格**的：只认当前项目文件夹里的那些。
+ *   · 当前项目目录里 → 是；
+ *   · 别的项目目录里 → 不是（换了项目就不该再出现，也不该再能 @）；
+ *   · 专属目录根下的旧素材、输入目录根下的文件 → 也不是（它们不属于任何项目，
+ *     项目文件夹之外的东西不进项目素材库）。
+ *
+ * 项目还没起名字时，它的素材目录就是专属目录的根（H3ShotDirector/）：
+ * 根下的文件算本项目的，别的项目子目录里的不算。
+ *
+ * @param {object} entry 素材池条目
+ * @param {string} project 当前项目名
+ * @returns {boolean}
+ */
+export function isMaterialOfProject(entry, project = "") {
+  const filename = String(entry?.filename ?? "").replaceAll("\\", "/");
+  if (!filename) return false;
+  const root = PRODUCT_META.import_subdir || PROJECT_DIRNAME;
+  const folder = projectMaterialFolderOf(project);
+  const prefix = folder ? `${root}/${folder}/` : `${root}/`;
+  if (!filename.startsWith(prefix)) return false;
+  if (!folder) {
+    // 未命名项目：专属目录根下的文件算，别人的项目子目录里的不算。
+    if (filename.slice(prefix.length).includes("/")) return false;
+  }
+  return true;
+}
+
+/**
+ * 当前项目能用的素材池（别的项目的素材一律剔除）。
+ *
+ * 素材池是**一份全局的工作台状态**：换项目时池子会换成新项目的快照，
+ * 但池里仍可能留着别的项目目录下的素材（项目改名、旧项目迁移、手工导入）。
+ * 左栏素材列表、@ 候选、素材库计数一律只认这一份 ——
+ * 否则「换了项目还能用旧项目的素材」，成片就会串素材。
+ *
+ * @param {object} state 总控台状态
+ * @returns {Array<object>} 素材池条目
+ */
+export function projectScopedPool(state) {
+  const project = normalizeProjectName(state?.project?.name ?? "");
+  const pool = Array.isArray(state?.materials?.pool) ? state.materials.pool : [];
+  return pool.filter((entry) => isMaterialOfProject(entry, project));
+}
+
 /* ------------------------------------------------------------------------ */
 /* 统一样式                                                                  */
 /* ------------------------------------------------------------------------ */
@@ -4606,6 +4909,9 @@ export function ensureModalStyles() {
     .h3sd-modal-empty{grid-column:1/-1;padding:40px;text-align:center;color:#8fa2ae}
     .h3sd-confirm-card{width:min(460px,calc(100vw - 48px));display:grid;grid-template-rows:auto auto auto;border:1px solid #354e5d;border-radius:14px;overflow:hidden;background:#111a22;color:#edf2f4;box-shadow:0 24px 70px #000c}
     .h3sd-confirm-body{padding:18px;font-size:13px;line-height:1.7;color:#c6d4db;white-space:pre-wrap}
+    .h3sd-confirm-check{display:flex;gap:8px;align-items:flex-start;margin-top:12px;padding:10px 12px;border:1px solid #2b3f4c;border-radius:8px;background:#0e161d;white-space:normal;cursor:pointer}
+    .h3sd-confirm-check input{margin-top:2px;accent-color:#d18a4a}
+    .h3sd-confirm-check span{font-size:12.5px;color:#a9bcc8}
     .h3sd-btn{border:1px solid #416174;border-radius:7px;background:#1d2f3a;color:#edf2f4;padding:8px 14px;cursor:pointer}
     .h3sd-btn.primary{background:#d18a4a;border-color:#d18a4a;color:#101820;font-weight:700}
     .h3sd-btn.danger{border-color:#8a4a4a;color:#f0a0a0}
@@ -4619,7 +4925,12 @@ export function ensureModalStyles() {
  *
  * 不用 window.confirm：原生确认框会阻塞整个 ComfyUI 前端，
  * 在工作台里尤其突兀，而且自动化工具点不掉它。
- * @returns {Promise<boolean>} 用户点「确定」为 true，点取消或点遮罩为 false
+ *
+ * 传了 `checkbox` 时返回值变成 `{confirmed, checked}`，没传则仍是布尔值——
+ * 这样既有调用点一行都不用改，需要勾选的场景又能一次问完两件事。
+ *
+ * @param {{label: string, defaultChecked?: boolean}} [checkbox] 选项勾选框
+ * @returns {Promise<boolean|{confirmed: boolean, checked: boolean}>}
  */
 export function confirmDialog({
   title = "确认操作",
@@ -4627,6 +4938,7 @@ export function confirmDialog({
   confirmText = "确定",
   cancelText = "取消",
   danger = false,
+  checkbox = null,
 } = {}) {
   ensureModalStyles();
   return new Promise((resolve) => {
@@ -4635,20 +4947,34 @@ export function confirmDialog({
     const head = el("header", "h3sd-modal-head");
     head.append(el("h2", "", title));
     const body = el("div", "h3sd-confirm-body", message);
+    let box = null;
+    if (checkbox) {
+      box = el("label", "h3sd-confirm-check");
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = Boolean(checkbox.defaultChecked);
+      box.append(input, el("span", "", String(checkbox.label || "")));
+      body.append(box);
+    }
     const foot = el("footer", "h3sd-modal-foot");
-    const close = (result) => {
+    const finish = (confirmed) => {
       overlay.remove();
-      resolve(result);
+      if (!checkbox) {
+        resolve(confirmed);
+        return;
+      }
+      const checked = Boolean(box?.querySelector("input")?.checked);
+      resolve({ confirmed, checked: confirmed ? checked : false });
     };
-    const cancel = button("h3sd-btn", cancelText, () => close(false));
-    const ok = button(`h3sd-btn ${danger ? "danger" : "primary"}`, confirmText, () => close(true));
+    const cancel = button("h3sd-btn", cancelText, () => finish(false));
+    const ok = button(`h3sd-btn ${danger ? "danger" : "primary"}`, confirmText, () => finish(true));
     foot.append(el("small", "", ""));
     if (cancelText) foot.append(cancel);
     foot.append(ok);
     card.append(head, body, foot);
     overlay.appendChild(card);
     overlay.addEventListener("pointerdown", (event) => {
-      if (event.target === overlay) close(false);
+      if (event.target === overlay) finish(false);
     });
     document.body.appendChild(overlay);
     ok.focus?.();

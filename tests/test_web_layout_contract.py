@@ -333,7 +333,9 @@ def test_the_generate_button_is_blocked_while_conflicts_remain():
     # 禁用状态必须在**状态一变就重算**：
     # 只在运行态同步（syncRuntime）里算一次的话，用户改完衔接方式，
     # 按钮看上去还是可点的——那等于没拦（真浏览器实测才发现）。
-    start = main.index("function renderEditor() {")
+    # renderEditor 的签名以后可能带参数（48.18 加了 options.resetScroll），
+    # 所以这里只匹配函数头，不写死括号。
+    start = main.index("function renderEditor(")
     end = main.index("function renderInspector() {", start)
     assert "lockRunButtonOnConflict();" in main[start:end], "改完状态没有重算冲突禁用状态"
 

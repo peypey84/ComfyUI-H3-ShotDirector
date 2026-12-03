@@ -32,6 +32,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from . import control_desk_materials as materials
 from .control_desk_prompt import build_director_inputs, preview_shot_prompt
 from .control_desk_state import (
+    AUDIO_MODES,
     CONTINUITY_MODES,
     continuity_conflicts,
     DEFAULT_SUBJECT_CATEGORY,
@@ -40,8 +41,12 @@ from .control_desk_state import (
     normalise_material_pool,
     normalise_sound_block,
     parse_control_desk_state,
+    REFERENCE_QUALITIES,
+    RESOLUTIONS,
     resolve_control_desk_plan,
     resolve_shot_config,
+    SCHEDULER_LABELS,
+    STEPS,
 )
 from .h3_official_vocab import normalise_retention_marker
 from .h3_reference_pack import (
@@ -51,12 +56,14 @@ from .h3_reference_pack import (
     ROLE_NONE,
     alias_key,
 )
-from .core import migrate_camera_choices
+from .core import ASPECT_RATIOS, GRID_ORDER_CHOICES, N_GRID_CHOICES, migrate_camera_choices
 
 
 PACK_FORMAT = "h3sd-director-pack"
 PACK_VERSION = 1
 PACK_SCHEMA = "h3sd-director-pack/1.0"
+#: 自产 ``timeline.json`` 的 schema 标记（只有镜头清单，没有导演稿）。
+TIMELINE_SCHEMA = "h3sd-director-pack/timeline-v1.0"
 THIRD_PARTY_FORMAT = "minimax-h3-director-pack"
 
 #: 逐镜时长的兜底值：包里没写时长时按状态层的默认时长算
@@ -458,6 +465,8 @@ def _import_subjects(
     usage_tweaks: Mapping[str, Any],
     material_map: Mapping[str, str],
     pool_by_id: Mapping[str, Mapping[str, Any]],
+    index: int = 0,
+    report: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """从导演包读回主体清单。
 
@@ -468,17 +477,31 @@ def _import_subjects(
     raw = group.get("subjects")
     if isinstance(raw, (list, tuple)):
         subjects: list[dict[str, Any]] = []
-        for index, item in enumerate(raw, start=1):
+        for offset, item in enumerate(raw, start=1):
             if not isinstance(item, Mapping):
                 continue
             pool_ids: list[str] = []
             for source_id in item.get("pool_ids") or []:
-                pool_id = material_map.get(str(source_id), str(source_id))
-                if pool_id and pool_id not in pool_ids:
+                # material_map 是「源素材 id → 本机池 id」；轻量稿直接写本机池 id，
+                # 这时池里真有这一条就认它。
+                pool_id = material_map.get(str(source_id), "")
+                if not pool_id and str(source_id) in pool_by_id:
+                    pool_id = str(source_id)
+                if not pool_id:
+                    # 主体绑的素材没在本镜 references 里出现：绑不上，也认不回。
+                    # 以前原样留下源 id，随后被状态层按「池里不存在」静默过滤——
+                    # 用户看不到任何提示，主体却已经空了一个绑定位。
+                    if report is not None:
+                        report["skipped"].append(
+                            f"镜头{index}：主体「{item.get('name') or f's{offset}'}」绑定的素材"
+                            f"「{source_id}」不在本镜的参考素材里，这个绑定已丢弃"
+                        )
+                    continue
+                if pool_id not in pool_ids:
                     pool_ids.append(pool_id)
             subjects.append(
                 {
-                    "id": str(item.get("id") or f"s{index}"),
+                    "id": str(item.get("id") or f"s{offset}"),
                     "name": str(item.get("name") or ""),
                     "category": str(item.get("category") or DEFAULT_SUBJECT_CATEGORY),
                     "description": str(item.get("description") or ""),
@@ -494,8 +517,18 @@ def _import_subjects(
         ("background", "scenes_backgrounds_environments"),
     ):
         for source_id in usage_block.get(bucket) or []:
-            pool_id = material_map.get(str(source_id), str(source_id))
+            # 轻量导演稿的用途桶直接写本机池 id：不在 material_map 里、
+            # 但池里真有这一条时照样认。
+            pool_id = material_map.get(str(source_id), "")
+            if not pool_id and str(source_id) in pool_by_id:
+                pool_id = str(source_id)
             if not pool_id:
+                # 旧包的用途桶指向了本镜没声明的素材：主体建不出来，说一声。
+                if report is not None:
+                    report["skipped"].append(
+                        f"镜头{index}：旧包用途「{bucket}」里的素材「{source_id}」"
+                        "不在本镜的参考素材里，已跳过"
+                    )
                 continue
             entry = pool_by_id.get(pool_id) or {}
             subjects.append(
@@ -512,17 +545,84 @@ def _import_subjects(
     return subjects
 
 
-def _export_usage_tweaks(shot: Mapping[str, Any]) -> dict[str, str]:
-    """导出「每个素材的微调提示词」（键＝素材池 id）。"""
+#: 逐镜生成参数覆盖：包里写进 ``production`` 子对象，导入端逐项回填。
+#: ``duration_seconds`` 仍以顶层为准（第三方包只认顶层那个键）。
+PRODUCTION_EXPORT_KEYS = (
+    "duration_seconds",
+    "steps",
+    "seed",
+    "aspect_ratio",
+    "resolution",
+    "scheduler",
+    "reference_quality",
+    "mute",
+    "audio_mode",
+)
 
-    tweaks = shot.get("usage_tweaks")
-    if not isinstance(tweaks, Mapping):
-        return {}
-    return {
-        str(key): str(value)
-        for key, value in tweaks.items()
-        if str(key or "").strip() and str(value or "").strip()
-    }
+#: 首/尾帧：状态里的槽位键 → 包内文件名前缀 + 给人看的名字。
+FRAME_EXPORT_KEYS = {
+    "first_frame": ("FirstFrame", "首帧"),
+    "last_frame": ("LastFrame", "尾帧"),
+}
+
+
+def _export_production(shot: Mapping[str, Any]) -> dict[str, Any]:
+    """导出逐镜覆盖的生成参数。
+
+    只写**非 None** 的项：None 是「跟随全局」，写进去反而会让接收方以为
+    这一镜单独设过。``audio_mode`` 空串同样是「跟随全局」，一并略过。
+    """
+
+    production = shot.get("production") if isinstance(shot.get("production"), Mapping) else {}
+    result: dict[str, Any] = {}
+    for key in PRODUCTION_EXPORT_KEYS:
+        value = production.get(key)
+        if value is None or value == "":
+            continue
+        result[key] = value
+    return result
+
+
+def _export_keyframes(
+    shot: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    pool: Mapping[str, Mapping[str, Any]],
+    input_dir: str,
+    group_name: str,
+    archive: zipfile.ZipFile,
+    missing: list[str],
+) -> dict[str, Any]:
+    """导出首/尾帧：文件名 + 素材 id + 包内实体路径，图片实体一起写进 ZIP。
+
+    只写文件名不带实体的话，I2VA / FL2VA / L2VA 镜头导出去再导回来，
+    生成前会被 ``_validate_shot`` 拦下「需要首帧/尾帧」——这正是以前
+    「往返之后跑不起来」的根因。
+    """
+
+    assets = shot.get("assets") if isinstance(shot.get("assets"), Mapping) else {}
+    record: dict[str, Any] = {}
+    for key, (prefix, label) in FRAME_EXPORT_KEYS.items():
+        frame = entry.get(key) if isinstance(entry.get(key), Mapping) else {}
+        pool_id = str(frame.get("pool_id") or (assets.get(key) or {}).get("pool_id") or "")
+        record[key] = str(frame.get("filename") or "")
+        record[f"{key}_material"] = pool_id
+        record[f"{key}_file"] = ""
+        if not pool_id:
+            continue
+        pool_entry = pool.get(pool_id)
+        if pool_entry is None:
+            continue
+        source = os.path.join(
+            input_dir, *str(pool_entry["filename"]).replace("\\", "/").split("/")
+        )
+        if not os.path.isfile(source):
+            missing.append(f"{label}素材文件缺失：{pool_entry['filename']}")
+            continue
+        target = f"{group_name}/{prefix}{_extension(pool_entry['filename'])}"
+        with open(source, "rb") as handle:
+            archive.writestr(target, handle.read())
+        record[f"{key}_file"] = target
+    return record
 
 
 def _export_dialogue(shot: Mapping[str, Any]) -> dict[str, Any]:
@@ -560,7 +660,6 @@ def _export_dialogue(shot: Mapping[str, Any]) -> dict[str, Any]:
                 "subject": str(speaker.get("subject") or ""),
                 "voice": str(speaker.get("voice") or ""),
                 "emotion": str(speaker.get("emotion") or ""),
-                "accent": str(speaker.get("accent") or ""),
                 "lines": lines,
             }
         )
@@ -628,7 +727,6 @@ def _export_inline_blocks(shot: Mapping[str, Any]) -> list[dict[str, Any]]:
                 "language": str(entry.get("language") or "Auto"),
                 "voice": str(entry.get("voice") or ""),
                 "emotion": str(entry.get("emotion") or ""),
-                "accent": str(entry.get("accent") or ""),
                 "timbre_audio": str(entry.get("timbre_audio") or ""),
                 "lip_sync": str(entry.get("lip_sync") or ""),
                 "continuity": str(entry.get("continuity") or ""),
@@ -673,6 +771,11 @@ def _export_continuity(shot: Mapping[str, Any]) -> dict[str, Any]:
     redraw = continuity.get("context_redraw")
     keep_tail = continuity.get("keep_tail")
     reference_prev = continuity.get("reference_prev")
+    # 续镜基准：只带文件名与 Take 号，**不带本机路径**——
+    # 接收方的 output 目录结构不同，路径带过去必然失效，由它自己按文件名认回。
+    prev_output = continuity.get("prev_output")
+    prev_output = prev_output if isinstance(prev_output, Mapping) else {}
+    prev_name = str(prev_output.get("filename") or "").strip()
     return {
         "mode": str(mode) if mode else None,
         "context_frames": None if frames is None else int(frames),
@@ -680,6 +783,11 @@ def _export_continuity(shot: Mapping[str, Any]) -> dict[str, Any]:
         "context_redraw": None if redraw is None else float(redraw),
         "keep_tail": None if keep_tail is None else bool(keep_tail),
         "reference_prev": None if reference_prev is None else bool(reference_prev),
+        "prev_output": (
+            {"filename": prev_name, "take": int(prev_output.get("take") or 0)}
+            if prev_name
+            else None
+        ),
     }
 
 
@@ -833,7 +941,6 @@ def _import_dialogue(
                 "subject": bound,
                 "voice": str(speaker.get("voice") or ""),
                 "emotion": str(speaker.get("emotion") or ""),
-                "accent": str(speaker.get("accent") or ""),
                 "lines": lines,
             }
         )
@@ -956,6 +1063,17 @@ def _import_inline_blocks(
             )
             timbre = ""
         kind = str(entry.get("kind") or "dialogue")
+        start = clamp(entry.get("start"))
+        raw_end = entry.get("end")
+        # end 留空＝还没定，跟「早于开始」不是一回事：前者按开始时间对齐、不报警。
+        end = start if raw_end in (None, "") else clamp(raw_end)
+        if end < start:
+            # 块的时间只是参考（真位置在正文里）：夹平并把这件事说出来，
+            # 不阻断导入——否则一个负数时长就能挡掉整个包。
+            report["skipped"].append(
+                f"镜头{index}：台词块「{block_id}」的结束时间早于开始时间，已按开始时间夹平"
+            )
+            end = start
         items.append(
             {
                 "id": block_id,
@@ -966,12 +1084,11 @@ def _import_inline_blocks(
                 "language": str(entry.get("language") or "Auto"),
                 "voice": str(entry.get("voice") or ""),
                 "emotion": str(entry.get("emotion") or ""),
-                "accent": str(entry.get("accent") or ""),
                 "timbre_audio": timbre,
                 "lip_sync": str(entry.get("lip_sync") or ""),
                 "continuity": str(entry.get("continuity") or ""),
-                "start": clamp(entry.get("start")),
-                "end": clamp(entry.get("end")),
+                "start": start,
+                "end": end,
                 "context": str(entry.get("context") or ""),
             }
         )
@@ -1152,14 +1269,23 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                     "speed": str((shot.get("camera") or {}).get("speed") or "自动/未指定"),
                     "motion_strength": str((shot.get("camera") or {}).get("motion_strength") or "自动/未指定"),
                     "movement_focus": str((shot.get("camera") or {}).get("movement_focus") or ""),
+                    # N 宫格只对多参镜生效，但它属于「镜头设定」，往返必须带上。
+                    "n_grid": str((shot.get("camera") or {}).get("n_grid") or "不使用N宫格"),
+                    "grid_order": str(
+                        (shot.get("camera") or {}).get("grid_order") or "从左到右、从上到下"
+                    ),
                 },
                 "continuity": _export_continuity(shot),
+                # 逐镜覆盖的生成参数（只写非 None 的项）。
+                "production": _export_production(shot),
+                # 「额外导演要求」：拼进 Director note，必须跟着包走。
+                "advanced_supplement": str(shot.get("advanced_supplement") or ""),
                 "audio_mode": str((shot.get("production") or {}).get("audio_mode") or ""),
                 "references": group_files,
-                "keyframes": {
-                    "first_frame": str((entry.get("first_frame") or {}).get("filename") or ""),
-                    "last_frame": str((entry.get("last_frame") or {}).get("filename") or ""),
-                },
+                # 首/尾帧：文件名 + 素材 id + 包内实体（实体一起打进包）。
+                "keyframes": _export_keyframes(
+                    shot, entry, pool, input_dir, group_name, archive, missing
+                ),
                 "timeline": {
                     "start": 0,
                     "length": int(config.get("duration_seconds") or 0) * 24,
@@ -1187,7 +1313,7 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
             groups.append(group)
 
         timeline = {
-            "schema": "h3sd-director-pack/timeline-v1.0",
+            "schema": TIMELINE_SCHEMA,
             "project": {"name": project},
             "shots": [
                 {
@@ -1275,6 +1401,9 @@ def _blank_report() -> dict[str, Any]:
     return {
         "ok": True,
         "added_shots": 0,
+        # 更新（同一个包重复导入）与新增分开记：以前更新也记进 added_shots，
+        # 报告会把「覆盖了 3 镜」说成「新增 3 镜」。
+        "updated_shots": 0,
         "added_materials": 0,
         "missing": [],
         "skipped": [],
@@ -1401,6 +1530,147 @@ def _apply_usage(
     shot["usage"] = usage_block
 
 
+def _import_production(
+    source: Any,
+    index: int,
+    report: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """读包里的逐镜生成参数覆盖，**逐项**容错。
+
+    这些项彼此独立：某一项写歪只丢这一项、记进报告的 ``skipped``，
+    不能让整包导入失败（以前一处写错整包报错，接收方连镜头都看不到）。
+    """
+
+    result: dict[str, Any] = {}
+    if not isinstance(source, Mapping):
+        return result
+
+    def drop(key: str, value: Any, reason: str = "取值不合法") -> None:
+        if report is not None:
+            report["skipped"].append(
+                f"镜头{index}：production.{key} 的「{value}」{reason}，已忽略"
+            )
+
+    for key in PRODUCTION_EXPORT_KEYS:
+        if key not in source:
+            continue
+        value = source.get(key)
+        if value is None or value == "":
+            continue
+        if key == "duration_seconds":
+            try:
+                result[key] = float(value)
+            except (TypeError, ValueError):
+                drop(key, value)
+            continue
+        if key == "seed":
+            try:
+                result[key] = int(value)
+            except (TypeError, ValueError):
+                drop(key, value, "不是整数")
+            continue
+        if key == "mute":
+            result[key] = bool(value)
+            continue
+        if key == "steps":
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                drop(key, value, "不是整数")
+                continue
+            if number in STEPS:
+                result[key] = number
+            else:
+                drop(key, value, "不在 " + " / ".join(str(item) for item in STEPS) + " 里")
+            continue
+        allowed = {
+            "aspect_ratio": tuple(ASPECT_RATIOS),
+            "resolution": RESOLUTIONS,
+            "scheduler": SCHEDULER_LABELS,
+            "reference_quality": REFERENCE_QUALITIES,
+            "audio_mode": AUDIO_MODES,
+        }.get(key)
+        text = str(value)
+        if allowed is None or text in allowed:
+            result[key] = text
+        else:
+            drop(key, value, "不在 " + " / ".join(str(item) for item in allowed) + " 里")
+    return result
+
+
+def _bind_keyframes(
+    shot: dict[str, Any],
+    group: Mapping[str, Any],
+    media_reader,
+    project: str,
+    pool: list[dict[str, Any]],
+    report: dict[str, Any],
+    index: int,
+) -> None:
+    """把包里的首/尾帧图片落池，并绑到本镜的 ``assets.first_frame/last_frame``。
+
+    老包只有文件名、没有实体（``*_file`` 为空）：这种情况不绑，
+    由导入后的校验提示用户自己补图——不能假装绑上了。
+    """
+
+    keyframes = group.get("keyframes")
+    if not isinstance(keyframes, Mapping):
+        return
+    assets = shot.setdefault("assets", {})
+    for key, (_, label) in FRAME_EXPORT_KEYS.items():
+        file_name = str(keyframes.get(f"{key}_file") or "").strip()
+        if not file_name:
+            continue
+        data = media_reader(file_name)
+        if data is None:
+            report["missing"].append(f"镜头{index}：{label}实体缺失：{file_name}")
+            continue
+        filename = materials.import_bytes_into_input_dir(data, Path(file_name).name, project)
+        pool_id = _find_pool_by_filename(pool, filename)
+        if not pool_id:
+            pool_id = _next_pool_id(pool)
+            pool.append(
+                {
+                    "id": pool_id,
+                    "kind": "image",
+                    "filename": filename,
+                    "alias": str(keyframes.get(key) or "") or _media_alias(filename),
+                    "duration_seconds": 0.0,
+                    "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                }
+            )
+            report["added_materials"] += 1
+        assets[key] = {"pool_id": pool_id, "enabled": True}
+
+
+def _local_output_available(filename: str) -> bool:
+    """本机成片账本里有没有这个文件、且文件真实存在。
+
+    导入端用来判断「包里指定的续镜基准」能不能在本机认回。账本不可用时
+    一律返回 True —— 那是账本坏了，不该因此把整包导入标成失败，
+    建图期还有最后一层兜底。
+    """
+
+    try:
+        from . import control_desk_outputs as outputs
+        from .control_desk_continuity import resolve_output_video_path
+    except Exception:  # noqa: BLE001
+        return True
+    try:
+        records = outputs.recent_outputs()
+    except Exception:  # noqa: BLE001
+        return True
+    for record in records:
+        if str(record.get("filename") or "") != filename:
+            continue
+        try:
+            resolve_output_video_path(record.get("path"))
+        except ValueError:
+            continue
+        return True
+    return False
+
+
 def _shot_from_group(
     group: Mapping[str, Any],
     index: int,
@@ -1408,6 +1678,7 @@ def _shot_from_group(
     prompt: Mapping[str, str],
     raw_prompt: str,
     shot_prompt_text: str | None = None,
+    report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """按一份导演稿建镜头。
 
@@ -1433,7 +1704,13 @@ def _shot_from_group(
             else detailed_to_prompt_text(str(prompt.get("detailed_description") or ""))
         )
     shot["negative"] = str(group.get("negative") or shot["negative"])
-    shot["director_draft"] = str(raw_prompt or "")
+    # 导演稿原文优先取包里的 ``director_draft``：那是用户写的那一份。
+    # ``prompt_raw`` 是**编译后**的提示词，只在老包没有 draft 时兜底——
+    # 以前一律用 prompt_raw，往返一次用户的原始稿就被替换掉了。
+    draft = str(group.get("director_draft") or "").strip()
+    shot["director_draft"] = draft or str(raw_prompt or "")
+    # 「额外导演要求」：进 Director note，往返必须带上。
+    shot["advanced_supplement"] = str(group.get("advanced_supplement") or "")
     sound = group.get("sound") if isinstance(group.get("sound"), Mapping) else {}
     # 直接交给状态层的归一化：值域校验（原声轨 1–3、保留标记限四档）只写一遍。
     shot["sound"] = normalise_sound_block(
@@ -1451,11 +1728,20 @@ def _shot_from_group(
         shot["production"]["duration_seconds"] = float(duration) if duration else None
     except (TypeError, ValueError):
         shot["production"]["duration_seconds"] = None
+    # 逐镜覆盖的生成参数（步数 / 种子 / 分辨率 / 策略 / 参考质量 / 静音）。
+    # 顶层 duration_seconds 优先，production.duration_seconds 只作第三方兜底。
+    overrides = _import_production(group.get("production"), index, report)
+    overrides.pop("duration_seconds", None)
+    shot["production"] = {**dict(shot.get("production") or {}), **overrides}
     # 镜头设定：景别/运镜/运镜幅度/镜头速度/运镜焦点 五个都跟着包走。
     # 先过官方词表迁移：别人用旧版导出的包（环绕运镜 / 轻微）也能正确落位，
     # 不会被 _coerce_camera_choice 静默清成「自动/未指定」。
     camera = group.get("camera") if isinstance(group.get("camera"), Mapping) else {}
     migrated = migrate_camera_choices(camera)
+    # 宫格两项是新增键：老包没有 → 保持默认；写了但不认识 → 回落默认（不拦导入，
+    # 因为宫格只影响提示词排版，拦下来代价太大）。
+    n_grid = str(camera.get("n_grid") or "").strip()
+    grid_order = str(camera.get("grid_order") or "").strip()
     shot["camera"] = {
         **dict(shot.get("camera") or {}),
         "shot_size": migrated["shot_size"],
@@ -1463,6 +1749,8 @@ def _shot_from_group(
         "speed": migrated["speed"],
         "motion_strength": migrated["motion_strength"],
         "movement_focus": str(camera.get("movement_focus") or ""),
+        "n_grid": n_grid if n_grid in N_GRID_CHOICES else N_GRID_CHOICES[0],
+        "grid_order": grid_order if grid_order in GRID_ORDER_CHOICES else GRID_ORDER_CHOICES[0],
     }
     # 衔接方式与段间引导参数
     continuity = group.get("continuity") if isinstance(group.get("continuity"), Mapping) else {}
@@ -1471,6 +1759,17 @@ def _shot_from_group(
             **dict(shot.get("continuity") or {}),
             **{key: value for key, value in continuity.items() if key in shot.get("continuity", {})},
         }
+    # 续镜基准：包里只带文件名与 Take 号（路径跨机器必然失效）。
+    # 本机账本里认不回这个文件 → 清空并记一条，避免「以为选了、其实接的是别的」。
+    prev_output = (shot.get("continuity") or {}).get("prev_output")
+    if isinstance(prev_output, Mapping):
+        filename = str(prev_output.get("filename") or "").strip()
+        if filename and not _local_output_available(filename):
+            shot["continuity"]["prev_output"] = None
+            if report is not None:
+                report["skipped"].append(
+                    f"镜头{index}：续镜基准 {filename} 在本机找不到，已改为「自动（最新）」"
+                )
     # 逐镜声音模式（空＝跟随全局）
     audio_mode = str(group.get("audio_mode") or "")
     if audio_mode:
@@ -1558,26 +1857,45 @@ def _merge_state(
     pristine = _is_pristine_default_shots(base_state)
     existing_shots = [] if pristine else list(result.get("shots") or [])
     by_id = {str(shot.get("id") or ""): index for index, shot in enumerate(existing_shots)}
+    # 判重的第二把钥匙：导演稿原文。首次导入到非空项目时 shot id 会被改成
+    # shot-2，第二次再导同一个包就「同名对不上」了——只认 id 会一路追加出
+    # 一堆重复镜头。稿子原文跨次导入是稳定的，用它兜住这种情况。
+    by_draft: dict[str, int] = {}
+    for position, existing in enumerate(existing_shots):
+        text = str(existing.get("director_draft") or "").strip()
+        if text and text not in by_draft:
+            by_draft[text] = position
+    replaced: set[int] = set()
     taken = set(by_id)
     for shot in shots:
         usage = shot.pop("_pending_usage", None)
         order = shot.pop("_pending_order", None)
         shot_id = str(shot.get("id") or "")
-        # 同一个导演包重复导入：按更新处理，不产生重复镜头。
-        existing_draft = (
-            str(existing_shots[by_id[shot_id]].get("director_draft") or "").strip()
-            if shot_id in by_id
-            else ""
-        )
         imported_draft = str(shot.get("director_draft") or "").strip()
-        repeated = bool(existing_draft) and existing_draft == imported_draft
-        if repeated:
-            shot["id"] = shot_id
-            existing_shots[by_id[shot_id]] = shot
+        target: int | None = None
+        # ① 同一个导演包重复导入：id 与稿子原文都对得上 → 更新。
+        if shot_id in by_id:
+            position = by_id[shot_id]
+            existing_draft = str(existing_shots[position].get("director_draft") or "").strip()
+            if existing_draft and existing_draft == imported_draft:
+                target = position
+        # ② id 被改过名，但稿子原文一字不差 → 仍按更新处理。
+        if target is None and imported_draft:
+            position = by_draft.get(imported_draft)
+            if position is not None and position not in replaced:
+                target = position
+        if target is not None:
+            shot["id"] = str(existing_shots[target].get("id") or shot_id)
+            existing_shots[target] = shot
+            replaced.add(target)
+            report["updated_shots"] += 1
         else:
             shot["id"] = _free_shot_id(taken, shot_id)
             taken.add(str(shot["id"]))
             existing_shots.append(shot)
+            report["added_shots"] += 1
+            if imported_draft:
+                by_draft.setdefault(imported_draft, len(existing_shots) - 1)
         if usage:
             # 绑定顺序：公共素材在前，组内素材按包里的原始编号往后。
             _apply_usage(shot, usage, {entry["id"]: entry for entry in pool}, order or ())
@@ -1812,7 +2130,9 @@ def _import_groups(
         else:
             shot_text = detailed_to_prompt_text(str(prompt.get("detailed_description") or ""))
 
-        shot = _shot_from_group(group, index, merged_usage, prompt, raw_prompt, shot_text)
+        shot = _shot_from_group(
+            group, index, merged_usage, prompt, raw_prompt, shot_text, report=report
+        )
         # 主体清单：新包直接读；旧包按 usage / usage_tweaks 迁移成主体。
         shot["subjects"] = _import_subjects(
             group,
@@ -1820,6 +2140,8 @@ def _import_groups(
             group.get("usage_tweaks") if isinstance(group.get("usage_tweaks"), Mapping) else {},
             material_map,
             {str(entry.get("id")): entry for entry in pool},
+            index,
+            report,
         )
         # 微调提示词：键是源项目的素材 id，要换成本机新分配的池 id。
         if shot.get("usage_tweaks"):
@@ -1837,10 +2159,12 @@ def _import_groups(
         # 内联块参数：正文随 prompt_rows 走，这里只带参数。
         shot["inline_blocks"] = _import_inline_blocks(group, shot, index, duration, report, pool)
         shot["visual_markers"] = _import_visual_markers(group, index, material_map, report)
+        # 首/尾帧：图片实体随包走，这里落池并绑到本镜的首帧/尾帧槽位。
+        _bind_keyframes(shot, group, media_reader, project, pool, report, index)
         # 绑定顺序：公共素材在前，组内素材按包里的原始编号往后。
         shot["_pending_order"] = list(shared_pool_ids) + list(group_pool_ids)
         shots.append(shot)
-        report["added_shots"] += 1
+        # 新增/更新的计数在 _merge_state 里做：那里才知道这一镜是新增还是更新。
 
     return _merge_state(state, shots, pool, patch, overwrite_globals, report)
 
@@ -2284,6 +2608,35 @@ def _finalise(state: Mapping[str, Any], report: dict[str, Any]) -> dict[str, Any
     return parsed
 
 
+def _import_our_timeline(
+    timeline: Mapping[str, Any],
+    base_state: Mapping[str, Any],
+    overwrite_globals: bool,
+    report: dict[str, Any],
+) -> dict[str, Any]:
+    """自产 ``timeline.json``：只有镜头清单，没有导演稿。
+
+    以前这种包会被当成第三方 v5 时间轴：项目名丢失、每镜提示词与素材全空，
+    报告却写「导入成功」。现在按自己的清单建镜头骨架，并明确告诉用户缺稿。
+    """
+
+    shots = timeline.get("shots") if isinstance(timeline.get("shots"), list) else []
+    payload = {
+        "format": TIMELINE_SCHEMA,
+        "project": {
+            "name": str((timeline.get("project") or {}).get("name") or "导入项目")
+        },
+        "groups": [dict(item) for item in shots if isinstance(item, Mapping)],
+        "materials": [],
+    }
+    state = _import_lightweight(payload, base_state, overwrite_globals, report)
+    report["dropped_sections"].append(
+        "这个包只有镜头清单（timeline.json），没有导演稿："
+        "已按清单建好镜头骨架，提示词与参考素材需要自己补"
+    )
+    return state
+
+
 def import_pack(
     payload: Any,
     state: Mapping[str, Any] | None = None,
@@ -2327,6 +2680,10 @@ def import_pack(
                 raise ValueError(f"不认识的导演包格式：{fmt or '（空）'}")
             if "timeline.json" in names:
                 timeline = json.loads(archive.read("timeline.json").decode("utf-8"))
+                # 自产时间轴有 schema 标记：它是「镜头清单」，不是第三方 v5 结构，
+                # 走错分支会把项目名与每镜内容全丢掉。
+                if str(timeline.get("schema") or "") == TIMELINE_SCHEMA:
+                    return _done(_import_our_timeline(timeline, base, overwrite_globals, report))
                 return _done(_import_timeline(timeline, base, overwrite_globals, report))
             raise ValueError("包里没有 pack.json，也不是一份时间轴")
 
@@ -2347,6 +2704,8 @@ def import_pack(
             raise ValueError("这份工作流里没有找到 MiniMaxH3Director 的 v5 时间轴")
         if str(data.get("format") or "") in (PACK_FORMAT, PACK_SCHEMA):
             return _done(_import_lightweight(data, base, overwrite_globals, report))
+        if str(data.get("schema") or "") == TIMELINE_SCHEMA:
+            return _done(_import_our_timeline(data, base, overwrite_globals, report))
         if isinstance(data.get("segments"), list) and str(data.get("version")) == "5":
             return _done(_import_timeline(data, base, overwrite_globals, report))
         if isinstance(data.get("groups"), list) or isinstance(data.get("shots"), list):

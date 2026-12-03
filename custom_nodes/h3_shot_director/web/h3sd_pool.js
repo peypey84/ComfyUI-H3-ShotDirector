@@ -18,10 +18,13 @@ import {
   confirmDialog,
   el,
   ensureModalStyles,
+  h3sdGet,
   h3sdPost,
+  isMaterialOfProject,
   mediaKindOfFile,
   openProgressDialog,
   projectMaterialSubdir,
+  projectScopedPool,
   releaseMaterialSlot,
   removeMaterialsFromState,
   uploadIntoPool,
@@ -68,6 +71,8 @@ function ensureStyles() {
     ".h3sd-pool-card-actions{display:flex;gap:6px;padding:0 8px 8px}",
     ".h3sd-pool-card-actions button{flex:1;font-size:11px;padding:3px 6px}",
     ".h3sd-pool-used{font-size:10px;color:#7ce9f8;margin-left:6px}",
+    ".h3sd-pool-card-item.gone{opacity:.62}",
+    ".h3sd-pool-gone{color:#e59c9c}",
     ".h3sd-pool-target-note{color:#7ce9f8}",
   ].join("\n");
   document.head.appendChild(style);
@@ -103,16 +108,23 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
   PROJECT_OWNED_PREFIX = `${PRODUCT_META.import_subdir || PROJECT_OWNED_PREFIX}`;
   let kindFilter = "";
   let query = "";
-  /** 范围：只看当前项目目录，还是看素材池里的全部。 */
-  let scope = "project";
   /** 当前项目的素材目录（input/<项目>/）。 */
   let projectSubfolder = "";
+  /** 刷新时扫到的项目文件夹内容（用来标出「文件已不在文件夹里」的条目）。 */
+  let folderFiles = [];
 
   const overlay = el("div", "h3sd-modal");
   const card = el("section", "h3sd-pool-card");
   const head = el("header", "h3sd-modal-head");
   const title = el("h2", "", targetName ? `素材库 · 替换${targetName}` : "素材库");
-  title.append(el("small", "", "　当前项目目录里的素材。上传的文件会复制进项目文件夹，重名自动加 _1 / _2。"));
+  title.append(
+    el(
+      "small",
+      "",
+      "　只列**当前项目文件夹**里的素材。上传的文件会复制进项目文件夹，重名自动加 _1 / _2。" +
+        "自己往文件夹里丢的素材，点「刷新」补进素材库。",
+    ),
+  );
   if (targetName) {
     title.append(el("small", "h3sd-pool-target-note", `　本次操作将替换：${targetName}`));
   }
@@ -124,18 +136,18 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
   const search = el("input");
   search.type = "search";
   search.placeholder = "按文件名或别名搜索…";
-  const scopeSelect = el("select");
-  const scopeProject = el("option");
-  scopeProject.value = "project";
-  scopeProject.textContent = "本项目目录";
-  const scopeAll = el("option");
-  scopeAll.value = "all";
-  scopeAll.textContent = "素材池全部";
-  scopeSelect.append(scopeProject, scopeAll);
-  scopeSelect.value = scope;
   const uploadButton = button("h3sd-btn primary", "上传素材", () => pickFiles());
   const browseButton = button("h3sd-btn", "从项目文件夹批量添加", () => openProjectFiles());
-  tools.append(tabs, search, scopeSelect, uploadButton, browseButton);
+  // 刷新：重新扫描**项目文件夹**，把还没入库的文件补进素材库。
+  // 用户会自己往项目文件夹里丢素材（从别处拷进来的、生成器吐出来的）：
+  // 那些文件磁盘上有、素材库里没有。刷新＝把两边对齐 —— 新文件自动入库
+  // （它们本来就在本项目的文件夹里＝本项目的素材），入库后左栏就能看到并使用。
+  const refreshButton = button("h3sd-btn", "刷新", async () => {
+    await refreshFolder();
+  });
+  refreshButton.title =
+    "重新扫描项目文件夹：手动加进去的素材会自动补进素材库（左栏随之可见）";
+  tools.append(tabs, search, uploadButton, browseButton, refreshButton);
 
   const grid = el("div", "h3sd-pool-grid");
   const foot = el("footer", "h3sd-modal-foot");
@@ -146,11 +158,6 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
     query = search.value.trim().toLowerCase();
     renderList();
   });
-  scopeSelect.addEventListener("change", () => {
-    scope = scopeSelect.value;
-    renderList();
-  });
-
   /** 这份素材是不是当前项目目录里的。 */
   function isProjectOwned(entry) {
     const filename = String(entry?.filename ?? "").replaceAll("\\", "/");
@@ -272,6 +279,62 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
     input.click();
   }
 
+  /**
+   * 刷新：重新扫描项目文件夹，把还没入库的文件补进素材库。
+   *
+   * 用户自己往项目文件夹里丢的素材（从别处拷进来的、生成器吐出来的）磁盘上有、
+   * 素材库里没有。刷新＝把两边对齐：新文件**自动入库**（它们本来就在本项目的
+   * 文件夹里＝本项目的素材），入库后左栏素材列表就能看到并使用。
+   *
+   * 只认**本项目文件夹**里的文件：别的项目目录里的文件不进本项目。
+   * 磁盘上已经不在的条目**不删**（那属于素材池的事，删要用户自己点「移出」），
+   * 只在列表里标出来。
+   */
+  async function refreshFolder() {
+    refreshButton.disabled = true;
+    refreshButton.textContent = "扫描中…";
+    try {
+      const project = state.project?.name ?? "";
+      const params = new URLSearchParams();
+      if (projectSubfolder) params.set("subfolder", projectSubfolder);
+      const payload = await h3sdGet(`/h3sd/materials/files?${params.toString()}`);
+      const listed = payload.files ?? [];
+      // 只要本项目文件夹里的：别的项目目录里的文件不进本项目。
+      const mine = listed.filter((file) =>
+        isMaterialOfProject({ filename: String(file?.filename ?? "") }, project),
+      );
+      const known = new Set(
+        (state.materials?.pool ?? []).map((entry) => String(entry?.filename ?? "")),
+      );
+      const fresh = mine
+        .filter((file) => !known.has(String(file?.filename ?? "")))
+        .map((file) => String(file.filename ?? ""));
+      let added = 0;
+      if (fresh.length) {
+        const result = await h3sdPost("/h3sd/materials/import", {
+          pool: state.materials?.pool ?? [],
+          files: fresh,
+          kind: "",
+          root: "",
+          project,
+        });
+        state.materials.pool = result.pool ?? state.materials?.pool ?? [];
+        added = (result.added ?? []).length;
+        onChange?.(state);
+      }
+      folderFiles = mine;
+      renderList();
+      const total = projectScopedPool(state).length;
+      footNote.textContent =
+        `刷新完成：项目文件夹里 ${mine.length} 个文件，新增入库 ${added} 个｜本项目共 ${total} 项`;
+    } catch (error) {
+      await alertDialog({ title: "刷新失败", message: `刷新失败：${error?.message ?? error}` });
+    } finally {
+      refreshButton.disabled = false;
+      refreshButton.textContent = "刷新";
+    }
+  }
+
   /** 从项目文件夹里批量挑（项目目录内的文件，只引用不复制）。 */
   function openProjectFiles() {
     openMaterialsDialog({
@@ -337,7 +400,8 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
   }
 
   function renderTabs() {
-    const pool = state.materials?.pool ?? [];
+    // 计数只算**当前项目**的素材：别的项目的素材不占本项目的名额。
+    const pool = projectScopedPool(state);
     const counts = { image: 0, video: 0, audio: 0 };
     for (const entry of pool) {
       if (entry.kind in counts) counts[entry.kind] += 1;
@@ -429,10 +493,10 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
   function renderList() {
     renderTabs();
     grid.replaceChildren();
-    const pool = state.materials?.pool ?? [];
+    // 只列**当前项目**的素材：换了项目，旧项目的素材不再出现，也不再能 @。
+    const pool = projectScopedPool(state);
     const items = pool.filter((entry) => {
       if (kindFilter && entry.kind !== kindFilter) return false;
-      if (scope === "project" && projectSubfolder && !isProjectOwned(entry)) return false;
       if (!query) return true;
       const haystack = `${entry.filename} ${entry.alias ?? ""}`.toLowerCase();
       return haystack.includes(query);
@@ -447,7 +511,9 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
             : "素材库里还没有素材。点「上传素材」把文件复制进项目文件夹。",
         ),
       );
-      footNote.textContent = pool.length ? `素材池共 ${pool.length} 项｜当前显示 ${items.length} 项` : "素材池共 0 项";
+      footNote.textContent = pool.length
+        ? `本项目共 ${pool.length} 项｜当前显示 ${items.length} 项`
+        : "本项目还没有素材";
       return;
     }
     for (const entry of items) {
@@ -472,7 +538,15 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
       }
       const name = el("p", "h3sd-pool-name", `@${entry.alias ?? ""}`);
       if (used) name.append(el("span", "h3sd-pool-used", used));
+      // 刷新扫过之后：磁盘上已经没有的条目标出来（不删，删不归刷新管）。
+      const gone =
+        folderFiles.length > 0 &&
+        !folderFiles.some((file) => String(file?.filename ?? "") === String(entry?.filename ?? ""));
       const meta = el("div", "h3sd-pool-meta", `${KIND_LABELS[entry.kind] ?? entry.kind} · ${entry.filename ?? ""}`);
+      if (gone) {
+        item.classList.add("gone");
+        meta.append(el("span", "h3sd-pool-gone", "　文件已不在文件夹里"));
+      }
       const owned = isProjectOwned(entry);
       const actions = el("div", "h3sd-pool-card-actions");
       if (target) {
@@ -496,7 +570,7 @@ export function openPoolDialog({ state, shot, group = "images", onChange, target
       item.append(thumb, name, meta, actions);
       grid.appendChild(item);
     }
-    footNote.textContent = `素材池共 ${pool.length} 项｜当前显示 ${items.length} 项`;
+    footNote.textContent = `本项目共 ${pool.length} 项｜当前显示 ${items.length} 项`;
   }
 
   card.append(head, tools, grid, foot);

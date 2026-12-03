@@ -62,10 +62,23 @@ REQUIRED_JS_STRINGS = {
 
         # 第 44 节：两段声音紧凑排列 + 官方口径进提示 + 留空＝N/A
         "h3sd-source-audio",
-        "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)",
+        "soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField)",
         "官方原文：1–4 个英文句子",
         "官方原文：1–3 个英文句子",
         "留空＝输出 N/A",
+
+        # 本轮：素材按项目隔离 + 台词／画面文字块的秒数跟着时间轴走
+        "projectScopedPool(state)",
+        "syncInlineBlockTimes(current, previousRows, nextRows)",
+        "modeNote",
+    ),
+    "h3sd_pool.js": (
+        # 本轮：素材库严格只显示本项目文件夹里的素材 ＋ 刷新按钮（同步文件夹里的新素材）
+        "projectScopedPool(state)",
+        "isMaterialOfProject(",
+        'button("h3sd-btn", "刷新"',
+        "/h3sd/materials/files",
+        "刷新完成",
     ),
     "h3sd_common.js": (
         "export function effectiveContinuityMode",
@@ -87,6 +100,12 @@ REQUIRED_JS_STRINGS = {
 
         # 第 42 节：显式选择（不回退）＋生成声音模式的主参考告警
         "export function sourceAudioSelection",
+
+        # 本轮：素材项目归属规则 ＋ 块秒数同步
+        "export function projectScopedPool",
+        "export function isMaterialOfProject",
+        "export function syncInlineBlockTimes",
+        "export function inlineBlockRowTimes",
         'if (mode === "generate")',
     ),
 }

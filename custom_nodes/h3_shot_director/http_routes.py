@@ -29,7 +29,6 @@ from . import control_desk_upload as uploads
 from . import control_desk_state as desk_state
 from . import h3_official_vocab as vocab
 from .core import (
-    LANGUAGE_ACCENTS,
     LIP_SYNC_PRIORITIES,
     UNSPECIFIED_CHOICE,
     VOICE_EMOTIONS,
@@ -65,7 +64,7 @@ _UNSPECIFIED_OPTION = {
 
 
 def _plain_option(value: str) -> dict[str, str]:
-    """项目自己的档位（声线／情绪／口型策略／口音）：值与文案都是同一个中文词。"""
+    """项目自己的档位（声线／情绪／口型策略）：值与文案都是同一个中文词。"""
 
     text = str(value)
     return {"value": text, "label": text, "zh": text}
@@ -110,13 +109,12 @@ def _meta_payload() -> dict[str, Any]:
         "retention_visual": list(vocab.retention_option_labels("visual")),
         "continuity_phrases": list(vocab.continuity_option_labels()),
         # 台词抽屉的词表：官方枚举（语言标签／台词类型）＋ 台词与声音导演节点的档位
-        #（声线／情绪／口型策略／语言口音）。前端不再自己写第二份。
+        #（声线／情绪／口型策略）。前端不再自己写第二份。
         "dialogue_kinds": list(vocab.dialogue_kind_option_labels()),
         "dialogue_languages": list(vocab.dialogue_language_option_labels()),
         "voice_styles": [_plain_option(value) for value in VOICE_STYLES],
         "voice_emotions": [_plain_option(value) for value in VOICE_EMOTIONS],
         "lip_sync_priorities": [_plain_option(value) for value in LIP_SYNC_PRIORITIES],
-        "language_accents": [_plain_option(value) for value in LANGUAGE_ACCENTS],
         "audio_modes": list(desk_state.AUDIO_MODES),
         "audio_mode_labels": dict(desk_state.AUDIO_MODE_LABELS),
         "continuity_modes": list(desk_state.CONTINUITY_MODES),

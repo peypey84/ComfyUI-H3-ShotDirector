@@ -26,7 +26,6 @@ try:
     from .core import (
         ASPECT_RATIOS,
         GRID_ORDER_CHOICES,
-        LANGUAGE_ACCENTS,
         LIP_SYNC_PRIORITIES,
         MOTION_STRENGTH_CHOICES,
         N_GRID_CHOICES,
@@ -42,7 +41,6 @@ except ImportError:  # direct pure-module tests
     from core import (  # type: ignore[no-redef]
         ASPECT_RATIOS,
         GRID_ORDER_CHOICES,
-        LANGUAGE_ACCENTS,
         LIP_SYNC_PRIORITIES,
         MOTION_STRENGTH_CHOICES,
         N_GRID_CHOICES,
@@ -129,15 +127,20 @@ LEGACY_RENAMED_CONTROL_DESK_SCHEMAS = (
 MODES = ("T2VA", "I2VA", "FL2VA", "L2VA", "Ref2VA")
 #: 一镜结束后的卸载策略。
 #:
-#: - ``自动（模式家族变化时）``：只有下一镜要换权重家族（FL2VA ↔ Ref2VA）时才卸载，
-#:   既防显存不足，又不白白多花一次加载时间（默认）；
-#: - ``每镜都卸载``：每一镜结束都卸载并清空显存；
-#: - ``不卸载``：保持旧行为，权重一直挂在显存里。
+#: - ``每镜都卸载``：每一镜结束都卸载并清空显存（**默认，也是本地跑片最稳的一档**）。
+#:   跨镜时权重家族（Ref2VA ↔ FL2VA）会变、出片与落盘也要吃显存，
+#:   留着上一镜的权重不释放，连续跑几镜就顶到上限；
+#: - ``不卸载``：保持旧行为，权重一直挂在显存里。只在单镜、或显存明显富余时用。
 UNLOAD_BETWEEN_SHOTS = (
-    "自动（模式家族变化时）",
     "每镜都卸载",
     "不卸载",
 )
+#: 旧档位 → 现档位。``自动（模式家族变化时）`` 已取消（2026-12-03）：
+#: 它只在「下一镜要换权重家族」时才卸载，跨镜仍然容易顶到显存上限，
+#: 与「每镜都卸载」的实际收益差得太小。老项目读进来一律归到每镜卸载。
+LEGACY_UNLOAD_BETWEEN_SHOTS = {
+    "自动（模式家族变化时）": "每镜都卸载",
+}
 #: 生成路线（历史字段）。界面上的「生成路线」菜单已经删除，
 #: 现在路线由「用户手动选的那个 Turbo 权重」自动推导。
 MODEL_PROFILES = ("standard", "fl2va_turbo_8", "ref2va_turbo_4")
@@ -649,16 +652,12 @@ def _normalise_dialogue(value: Any) -> dict[str, Any]:
         emotion = _text(item.get("emotion")).strip() or VOICE_EMOTIONS[0]
         if emotion not in VOICE_EMOTIONS:
             emotion = VOICE_EMOTIONS[0]
-        accent = _text(item.get("accent")).strip()
-        if accent and accent not in LANGUAGE_ACCENTS:
-            accent = ""
         speakers.append(
             {
                 "name": _text(item.get("name")).strip(),
                 "subject": _text(item.get("subject")).strip(),
                 "voice": voice,
                 "emotion": emotion,
-                "accent": accent,
                 "lines": lines,
             }
         )
@@ -710,6 +709,10 @@ def _normalise_inline_blocks(value: Any) -> list[dict[str, Any]]:
             end = float(item.get("end"))
         except (TypeError, ValueError):
             end = start
+        # 块的时间只是参考（真位置在正文里），所以**夹平不报错**：
+        # end < start 会让「时长」算成负数，界面上的时间条画不出来。
+        if end < start:
+            end = start
         result.append(
             {
                 "id": block_id,
@@ -720,7 +723,6 @@ def _normalise_inline_blocks(value: Any) -> list[dict[str, Any]]:
                 "language": language,
                 "voice": _text(item.get("voice")).strip(),
                 "emotion": _text(item.get("emotion")).strip(),
-                "accent": _text(item.get("accent")).strip(),
                 # 音色来源：某路参考音频的素材池 id（空＝用人工描述的音色）。
                 "timbre_audio": _text(item.get("timbre_audio")).strip(),
                 "lip_sync": lip_sync,
@@ -945,12 +947,13 @@ def _default_shot(index: int) -> dict[str, Any]:
         "continuity": {
             # 衔接方式：None＝跟随全局（globals.continuity_mode）。
             "mode": None,
-            "first_frame_pool_id": "",
             # 段间引导参数（移植自参考工作流）：None＝跟随全局。
             "context_frames": None,
             "context_mode": None,
             "context_redraw": None,
             "keep_tail": None,
+            # 续镜基准：承接上一镜的哪个成片（None＝自动取最新）。
+            "prev_output": None,
             # 「引用上段」开关已取消：硬切改由「独立分镜」表达，这里恒为真。
             "reference_prev": True,
         },
@@ -991,6 +994,8 @@ def _default_shot(index: int) -> dict[str, Any]:
             "audios": [_default_slot() for _ in AUDIO_ROLES],
             "first_frame": _default_slot(),
             "last_frame": _default_slot(),
+            # 被模式规则自动关掉的参考位（切回多参时恢复）。
+            "auto_disabled": [],
         },
         "status": "pending",
         "last_output": None,
@@ -1041,6 +1046,36 @@ def _normalise_context_redraw(value: Any) -> float:
     return round(number, 2)
 
 
+def _normalise_prev_output(value: Any) -> dict[str, Any] | None:
+    """续镜基准：本镜要承接上一镜的**哪一个成片**。
+
+    ``None`` ＝ 自动（优先上一镜的 ``last_output``，再退到成片账本里最新的、
+    文件真实存在的那个 Take）。用户显式选过某一 Take 时，这里记它的文件名 /
+    路径 / 序号。
+
+    允许**只有 filename 没有 path**：导演包跨机器往返时路径一定不同，
+    接收方按文件名去账本里认回本地路径。
+    """
+
+    raw = value if isinstance(value, Mapping) else {}
+    path = str(raw.get("path") or "").strip().replace("\\", "/").strip("/")
+    filename = str(raw.get("filename") or "").strip().replace("\\", "/")
+    filename = filename.rsplit("/", 1)[-1]
+    if not filename and path:
+        filename = path.rsplit("/", 1)[-1]
+    if not filename:
+        return None
+    try:
+        take = int(raw.get("take") or 0)
+    except (TypeError, ValueError):
+        take = 0
+    return {
+        "filename": filename,
+        "path": path,
+        "take": max(0, take),
+    }
+
+
 def _normalise_continuity(value: Any) -> dict[str, Any]:
     """逐镜的衔接设置。
 
@@ -1057,7 +1092,6 @@ def _normalise_continuity(value: Any) -> dict[str, Any]:
         resolved_mode = _choice(text, CONTINUITY_MODES, CONTINUITY_MODES[0], "衔接方式")
     return {
         "mode": resolved_mode,
-        "first_frame_pool_id": _text(raw.get("first_frame_pool_id")).strip(),
         # 段间引导参数：None＝跟随全局。
         "context_frames": (
             None
@@ -1073,6 +1107,9 @@ def _normalise_continuity(value: Any) -> dict[str, Any]:
             None if raw.get("context_redraw") is None else _normalise_context_redraw(raw.get("context_redraw"))
         ),
         "keep_tail": None if raw.get("keep_tail") is None else _bool(raw.get("keep_tail", False), False),
+        # 续镜基准：本镜承接上一镜的哪个成片；None＝自动取最新。
+        # 只对本镜有意义（每镜的上一镜不同），所以不跟随全局。
+        "prev_output": _normalise_prev_output(raw.get("prev_output")),
         # 「引用上段」开关已取消（硬切＝独立分镜）；这个字段只保留给旧状态。
         "reference_prev": True,
     }
@@ -1350,6 +1387,17 @@ def _normalise_shot(
         "audios": _normalise_slots(assets_raw.get("audios"), len(AUDIO_ROLES)),
         "first_frame": _normalise_frame_slot(assets_raw.get("first_frame")),
         "last_frame": _normalise_frame_slot(assets_raw.get("last_frame")),
+        # 被「模式不支持参考素材」自动关掉的那些位：切回多参时自动恢复，
+        # 不能让用户在切模式的过程中悄悄丢掉自己的勾选。
+        "auto_disabled": [
+            _text(item).strip()
+            for item in (
+                assets_raw.get("auto_disabled")
+                if isinstance(assets_raw.get("auto_disabled"), (list, tuple))
+                else ()
+            )
+            if _text(item).strip()
+        ],
     }
     usage_raw = raw.get("usage")
     usage = _migrate_usage_from_slots(assets) if usage_raw is None else _normalise_usage(usage_raw)
@@ -1421,8 +1469,6 @@ def _default_globals() -> dict[str, Any]:
         "acceleration": ACCELERATIONS[0],
         # 一镜结束是否卸载模型、清空显存。
         "unload_between_shots": UNLOAD_BETWEEN_SHOTS[0],
-        "balance_audio_visual": True,
-        "auto_fill_missing": True,
         # 全局提示词：所有镜头共用，排在各镜提示词之前。
         "prompt_text": "",
         # 全局静音：勾选后所有镜头都不加载声音核心，输出无音轨 mp4。
@@ -1568,13 +1614,16 @@ def _normalise_globals(value: Any) -> dict[str, Any]:
         "reference_quality": _choice(raw.get("reference_quality"), REFERENCE_QUALITIES, "match", "参考素材策略"),
         "acceleration": _choice(raw.get("acceleration"), ACCELERATIONS, ACCELERATIONS[0], "加速策略"),
         "unload_between_shots": _choice(
-            raw.get("unload_between_shots"),
+            # 老项目里存的「自动（模式家族变化时）」已取消：先迁到现档再校验，
+            # 否则老项目一打开就报「每镜卸载策略」不合法。
+            LEGACY_UNLOAD_BETWEEN_SHOTS.get(
+                _text(raw.get("unload_between_shots")).strip(),
+                raw.get("unload_between_shots"),
+            ),
             UNLOAD_BETWEEN_SHOTS,
             UNLOAD_BETWEEN_SHOTS[0],
             "每镜卸载策略",
         ),
-        "balance_audio_visual": _bool(raw.get("balance_audio_visual", True), True),
-        "auto_fill_missing": _bool(raw.get("auto_fill_missing", True), True),
         "prompt_text": _text(raw.get("prompt_text")),
         "mute": _bool(raw.get("mute"), False),
         "audio_mode": _choice(
@@ -1616,7 +1665,6 @@ def default_control_desk_state() -> dict[str, Any]:
         "ui": {
             "active_shot": "shot-1",
             "active_asset_tab": "images",
-            "advanced_open": False,
             "focus_index": 1,
         },
         "run_plan": "all",
@@ -1698,7 +1746,6 @@ def _migrate_v1_to_v2(raw: Mapping[str, Any]) -> dict[str, Any]:
     migrated["ui"] = {
         "active_shot": shot["id"],
         "active_asset_tab": _text(ui_raw.get("active_asset_tab"), "images") or "images",
-        "advanced_open": _bool(ui_raw.get("advanced_open")),
         "focus_index": 1,
     }
     migrated["run_plan"] = "all"
@@ -1742,15 +1789,28 @@ def _apply_continuity_rules(
     mode = continuity_mode or shot["continuity"]["mode"] or CONTINUITY_MULTI_REF_MODE
     if not CONTINUITY_MODE_LOCKS.get(mode):
         return
+    assets = shot["assets"]
+    autos = assets.setdefault("auto_disabled", [])
     # 只有多参模式会把参考素材送进 H3；其余模式下一律关掉，
     # 否则建图时会报「该模式不会使用参考素材」。
+    #
+    # 但**关掉不等于取消勾选**：被系统关掉的那几位记在 ``auto_disabled`` 里，
+    # 切回多参模式时自动恢复。以前是直接置 False 且不记账——切一次模式再切回来，
+    # 用户勾好的参考素材就全没勾了，而且没有任何提示。
     if shot["mode"] != "Ref2VA":
-        for slot in shot["assets"]["images"]:
-            slot["enabled"] = False
-        for slot in shot["assets"]["videos"]:
-            slot["enabled"] = False
-        for slot in shot["assets"]["audios"]:
-            slot["enabled"] = False
+        for slot in (*assets["images"], *assets["videos"], *assets["audios"]):
+            if not slot.get("pool_id"):
+                continue
+            if slot.get("enabled"):
+                slot["enabled"] = False
+                if slot["pool_id"] not in autos:
+                    autos.append(slot["pool_id"])
+        return
+    if autos:
+        for slot in (*assets["images"], *assets["videos"], *assets["audios"]):
+            if slot.get("pool_id") in autos:
+                slot["enabled"] = True
+        assets["auto_disabled"] = []
 
 
 def _validate_shot(
@@ -1921,8 +1981,7 @@ def parse_control_desk_state(value: Any = None) -> dict[str, Any]:
         "ui": {
             "active_shot": active_shot,
             "active_asset_tab": _text(ui_raw.get("active_asset_tab"), "images") or "images",
-            "advanced_open": _bool(ui_raw.get("advanced_open")),
-            "focus_index": focus_index,
+                "focus_index": focus_index,
         },
         "run_plan": run_plan,
     }
@@ -1963,8 +2022,6 @@ def resolve_shot_config(
         "model_profile": globals_block.get("model_profile"),
         "reference_quality": override.get("reference_quality") or globals_block.get("reference_quality"),
         "acceleration": globals_block.get("acceleration"),
-        "balance_audio_visual": globals_block.get("balance_audio_visual", True),
-        "auto_fill_missing": globals_block.get("auto_fill_missing", True),
         "model_files": dict(globals_block.get("model_files") or {}),
         "camera": dict(shot.get("camera") or {}),
         "continuity": dict(shot.get("continuity") or {}),

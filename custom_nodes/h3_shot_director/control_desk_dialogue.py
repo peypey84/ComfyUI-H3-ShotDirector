@@ -258,7 +258,6 @@ def enrich_dialogue(
                 "subject": str(speaker.get("subject") or ""),
                 "voice": str(speaker.get("voice") or ""),
                 "emotion": str(speaker.get("emotion") or ""),
-                "accent": str(speaker.get("accent") or ""),
                 # 首次出现＝本镜之前没有发过声：官方要求这时给足识别信息。
                 "first": identity not in spoken,
                 "lines": lines,
@@ -528,6 +527,56 @@ def _block_params(blocks_params: Any, block_id: str) -> dict[str, Any]:
     return {}
 
 
+#: 定界符用的零宽字符集合（与前端 ``h3sd_common.js`` 的 INLINE_BLOCK_ALPHABET 一致）。
+_BLOCK_MARKER_CHARS = frozenset(BLOCK_ALPHABET)
+
+
+def _drop_marker_chars(text: str) -> str:
+    """把一段文本里的零宽定界符字符全删掉。"""
+
+    return "".join(char for char in str(text or "") if char not in _BLOCK_MARKER_CHARS)
+
+
+def strip_stray_block_markers(text: str) -> tuple[str, int]:
+    """剥掉正文里**不成对**的块定界符残渣，返回 (清理后的正文, 删掉的字符数)。
+
+    定界符是零宽的，用户看不见 —— 于是编辑正文时很容易留下残渣：从别处
+    粘回来的半截定界符、被拆散的开／闭定界符、落在块内容里的嵌套定界符。
+    这些字符会一路走进最终提示词，甚至钻进 ``<d>`` 里（官方要求 ``<d>`` 内
+    只有语言标签 + 用户原文）。
+
+    规则：**合法配对的定界符原样保留**（正文结构不能动），其余零宽字符一律剥掉。
+    合法输入因此逐字节不变，只有脏输入才会被清理。
+    """
+
+    source = str(text or "")
+    blocks = scan_inline_blocks(source)
+    if not blocks:
+        cleaned = _drop_marker_chars(source)
+        return cleaned, len(source) - len(cleaned)
+    pieces: list[str] = []
+    removed = 0
+    cursor = 0
+    for block in blocks:
+        head = source[cursor : int(block["start"])]
+        clean_head = _drop_marker_chars(head)
+        removed += len(head) - len(clean_head)
+        pieces.append(clean_head)
+        # 块：开定界符原样保留，**内容**里的零宽字符剥掉（内容必须是用户原文）。
+        content = source[int(block["content_start"]) : int(block["content_end"])]
+        clean_content = _drop_marker_chars(content)
+        removed += len(content) - len(clean_content)
+        pieces.append(source[int(block["start"]) : int(block["content_start"])])
+        pieces.append(clean_content)
+        pieces.append(source[int(block["content_end"]) : int(block["end"])])
+        cursor = int(block["end"])
+    tail = source[cursor:]
+    clean_tail = _drop_marker_chars(tail)
+    removed += len(tail) - len(clean_tail)
+    pieces.append(clean_tail)
+    return "".join(pieces), removed
+
+
 def _block_seconds(params: Mapping[str, Any], key: str, fallback: float) -> float:
     try:
         return float(params.get(key))
@@ -558,6 +607,13 @@ def compile_inline_blocks(
         if not isinstance(row, Mapping):
             continue
         text = str(row.get("text") or "")
+        # 正文里的残渣定界符必须先剥掉：它们是零宽的、用户看不见，
+        # 却会一路走进最终提示词（甚至钻进 <d> 里）。
+        text, _stray = strip_stray_block_markers(text)
+        if _stray:
+            warnings.append(
+                "这一行的正文里有失效的块定界符（复制粘贴或改字留下的残渣），已自动清理"
+            )
         try:
             row_start = float(row.get("start"))
         except (TypeError, ValueError):
@@ -604,7 +660,6 @@ def compile_inline_blocks(
                         "subject": str(params.get("speaker") or "").strip(),
                         "voice": str(params.get("voice") or "").strip(),
                         "emotion": str(params.get("emotion") or "").strip(),
-                        "accent": str(params.get("accent") or "").strip(),
                         "lines": [
                             {
                                 "start": _block_seconds(params, "start", row_start),

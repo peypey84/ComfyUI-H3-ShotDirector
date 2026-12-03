@@ -311,9 +311,9 @@ def test_sound_sections_are_compact_and_blank_means_na():
     assert ".h3sd-sound-box .h3sd-smalltext{min-height:0}" in main
     # 空的时候徽标直接显示 N/A，不显示没意义的「0/N 句」。
     assert 'badge.textContent = raw ? `${count}/${limit} 句` : "N/A";' in main
-    # 排列：声音模式 + 参考来源同一行，两段声音同一行，逐路保留档独占一行。
-    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
-    assert "soundGrid.append(modeField, sourceAudioBox, audioMarksField)" in main
+    # 排列：本镜声音提示独占一行，参考来源与两段声音同一行，逐路保留档独占一行。
+    assert "soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
+    assert "soundGrid.append(modeNote, sourceAudioBox, audioMarksField)" in main
     # 官方口径进问号提示。
     assert "官方原文：1–4 个英文句子" in main
     assert "官方原文：1–3 个英文句子" in main
@@ -327,7 +327,7 @@ def test_generate_mode_shares_the_same_source_audio_picker():
     # 两种模式各有一个标签，但用的是同一段下拉代码与同一份候选。
     assert 'field("原声轨来自"' in main
     assert 'field("参考声音来源"' in main
-    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
+    assert "soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField)" in main
     # 显式选择（不回退）是共用件里的独立一份：生成声音的「主参考」用它。
     assert "export function sourceAudioSelection" in common
     assert "sourceAudioSelection" in main
@@ -335,3 +335,62 @@ def test_generate_mode_shares_the_same_source_audio_picker():
     assert "生成声音用不到" in main
     # 生成声音模式也要告警（主参考那一路不可用）。
     assert 'if (mode === "generate")' in common
+
+
+def test_director_pack_import_sends_the_overwrite_globals_flag():
+    """导入导演包必须把「覆盖全局」的勾选结果发给后端。
+
+    后端一直在读 ``overwrite_globals``，前端以前从来没发过 → 恒为 false，
+    全局参数（分辨率/步数/种子/调度器/段间引导）永远不随包走。
+    """
+
+    pack_js = _read("h3sd_pack.js")
+    common = _read("h3sd_common.js")
+
+    assert "overwrite_globals" in pack_js, "导入请求体里必须带 overwrite_globals"
+    assert "overwriteGlobals" in pack_js, "导入函数要接住勾选结果"
+    # 确认框要能提供勾选框，且不传 checkbox 时仍返回布尔值（老调用点不受影响）。
+    assert "checkbox" in common, "confirmDialog 要支持可选的勾选框"
+
+
+def test_pack_js_reads_the_report_fields_the_backend_returns():
+    """导入报告里展示的字段必须和后端返回的键名一一对上。"""
+
+    pack_js = _read("h3sd_pack.js")
+    for field in (
+        "added_shots",
+        "added_materials",
+        "globals_kept",
+        "global_prompt",
+        "missing",
+        "dropped_sections",
+        "skipped",
+    ):
+        assert field in pack_js, f"导入报告没展示 {field}"
+
+
+def test_shot_editor_offers_a_take_selector_under_the_mode_bar():
+    """中栏模式栏下面要有「续镜基准」：菜单名 + 下拉 + 刷新。
+
+    下拉只列**上一镜的 TAKE 成片**（磁盘扫描结果，不是账本——账本会留着
+    已删掉的 Take），默认选中最新那一条；选最新＝不写死，跟着最新走。
+    """
+
+    js = _read("h3_shot_director.js")
+    common = _read("h3sd_common.js")
+    assert "续镜基准" in js
+    # 建在中栏编辑器里，且紧跟在模式栏之后（不在右栏分镜参数里）。
+    assert "buildPrevTakeBar" in js
+    assert "editor.append(prevTakeBar)" in js
+    assert "buildPrevTakeRow" not in js, "右栏那一份已经搬到中栏"
+    assert "continuityRow.after(prevTakeRow)" not in js
+    # 候选来自成片库索引 + 「刷新」重扫。
+    assert "previousShotTakes" in js
+    assert "/h3sd/library/entries" in js
+    assert "/h3sd/library/rebuild" in js
+    assert "prev_output" in js
+    # 没有「自动」伪选项：下拉里只有真实 Take，默认选最新的那条。
+    assert "上一镜还没有成片" in js
+    # 状态归一化要认得这个字段（导演包跨机器只带文件名）。
+    assert "mergePrevOutput" in common
+    assert "prev_output: null" in common

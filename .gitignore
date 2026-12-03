@@ -34,3 +34,6 @@ Thumbs.db
 # 助手本地记忆与本机路径（不入库）
 .workbuddy/
 .last_backup_path.txt
+
+# 本机产出（导演包 zip、素材导出、预览图）——是某一部片子的工作产物，不是扩展代码
+/dist/

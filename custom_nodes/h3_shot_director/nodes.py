@@ -40,7 +40,7 @@ from .core import (
     HIGH_MOTION_CONTINUITY,
     HIGH_MOTION_RHYTHMS,
     HIGH_MOTION_TYPES,
-    LANGUAGE_ACCENTS,
+    LANGUAGE_OPTIONS,
     LIP_SYNC_PRIORITIES,
     MAX_DIALOGUE_SPEAKERS,
     MAX_REFERENCE_AUDIO_COUNT,
@@ -539,9 +539,9 @@ class H3SDH3DialogueAudioDirector(io.ComfyNode):
                 ),
                 io.Combo.Input(
                     "language_accent",
-                    display_name="语言/口音",
-                    options=list(LANGUAGE_ACCENTS),
-                    default=LANGUAGE_ACCENTS[0],
+                    display_name="语言（台词）",
+                    options=list(LANGUAGE_OPTIONS),
+                    default=LANGUAGE_OPTIONS[0],
                 ),
                 io.Combo.Input(
                     "lip_sync_priority",

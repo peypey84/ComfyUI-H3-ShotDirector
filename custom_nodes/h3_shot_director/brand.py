@@ -63,13 +63,13 @@ USER_DIRNAME = "H3ShotDirector"
 #: 旧工作流里的 ``H3ShotDesk`` 由 ``control_desk_nodes`` 里的别名节点兜底。
 PUBLIC_NODE_ID = "H3-ShotDirector"
 
-#: **发行版本号** —— 交付目录这一层用的版本（当前 0.91）。
+#: **发行版本号** —— 交付目录这一层用的版本（当前 0.92）。
 #:
 #: 与 :data:`control_desk_state.PRODUCT_VERSION`（产品版本 5.0）是**两条线**：
 #: 产品版本管的是「状态格式第几代」（写进项目状态与导演包，改它会让旧状态失配），
 #: 发行版本管的是「这一包代码是哪一版」（只读、纯标记，改它不影响任何数据）。
 #: 改名或换版本号时只动这一处。
-RELEASE_VERSION = "0.91"
+RELEASE_VERSION = "0.92"
 
 
 __all__ = [

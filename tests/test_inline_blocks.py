@@ -82,7 +82,6 @@ def _block(block_id="d1", kind="dialogue", **kwargs):
         "language": "Auto",
         "voice": "自动匹配角色",
         "emotion": "自然",
-        "accent": "普通话",
         "timbre_audio": "",
         "lip_sync": "自然同步（推荐）",
         "continuity": "",
@@ -365,7 +364,6 @@ def test_legacy_dialogue_still_appends_by_time():
                 "subject": "女主角",
                 "voice": "自动匹配角色",
                 "emotion": "自然",
-                "accent": "普通话",
                 "lines": [
                     {
                         "start": 0.0,
@@ -399,7 +397,6 @@ def test_legacy_and_inline_blocks_coexist():
                 "subject": "女主角",
                 "voice": "自动匹配角色",
                 "emotion": "自然",
-                "accent": "普通话",
                 "lines": [
                     {"start": 0.0, "end": 2.5, "text": "老抽屉的台词", "kind": "dialogue"}
                 ],

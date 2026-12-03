@@ -243,12 +243,23 @@ def test_sentence_counter_ignores_na_and_timestamps():
 # --------------------------------------------------------------------------- #
 # 3. 界面层
 # --------------------------------------------------------------------------- #
-def test_sound_drawer_has_the_four_official_sections():
+def test_sound_drawer_has_the_official_sections():
+    """声音抽屉＝三段官方内容 ＋ 一行只读的本镜声音提示。
+
+    「本镜声音」的**菜单**下线了：设置统一在「全局声音模式」与右栏
+    「分镜参数 → 声音模式」（不勾＝跟随全局），抽屉里只留一行只读提示。
+    """
+
     drawer = MAIN_JS.split('const soundDrawer = el("details"', 1)[1].split(
         "soundDrawer.append(soundGrid)", 1
     )[0]
-    for label in ("本镜声音", "整体声景", "非叙事配乐", "参考声音"):
+    for label in ("整体声景", "非叙事配乐", "参考声音"):
         assert f'"{label}"' in drawer, f"声音抽屉缺少 {label}"
+    # 本镜声音：菜单下线，只留只读提示（当前档位 ＋ 去哪儿改）。
+    assert 'field("本镜声音"' not in MAIN_JS, "抽屉里还有「本镜声音」下拉"
+    assert "modeSelect" not in MAIN_JS, "抽屉里还有声音模式下拉"
+    assert "modeNote" in MAIN_JS, "抽屉里没有本镜声音的只读提示"
+    assert "本镜声音：" in MAIN_JS
     # 旧的裸文本框标签必须下线。
     assert 'field("环境声与动作声"' not in MAIN_JS
     assert 'field("背景配乐"' not in MAIN_JS
@@ -278,8 +289,8 @@ def test_sound_drawer_uses_the_official_helpers():
     assert "audioSourceConflicts(" in MAIN_JS
     assert "sourceAudioCandidates(" in MAIN_JS
     assert "sourceAudioTarget(" in MAIN_JS
-    # 与右栏「声音模式」同一个字段：抽屉改动后要刷新右栏。
-    assert "current.production.audio_mode = value === state.globals?.audio_mode ? null : value" in MAIN_JS
+    # 抽屉里没有声音模式菜单了：逐镜设置只剩右栏「分镜参数 → 声音模式」。
+    assert 'overrideRow("声音模式"' in MAIN_JS
     # 句数徽标要在；「写 N/A」快捷已下线（留空＝N/A）。
     assert "h3sd-sentcount" in MAIN_JS
     assert '"写 N/A"' not in MAIN_JS
@@ -289,9 +300,9 @@ def test_sound_drawer_hides_sections_per_audio_mode():
     """静音只留声音模式；使用原声隐藏声景/配乐；生成声音四段齐全（含参考来源下拉）。"""
 
     assert "静音镜头不出音轨，整体声景与非叙事配乐会写成 N/A" in MAIN_JS
-    assert "soundGrid.append(modeField, sourceAudioBox, audioMarksField)" in MAIN_JS
-    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in MAIN_JS
-    # 抽屉下拉里不能再出现「跟随全局」这一项（值等于全局就是跟随）。
+    assert "soundGrid.append(modeNote, sourceAudioBox, audioMarksField)" in MAIN_JS
+    assert "soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField)" in MAIN_JS
+    # 抽屉里没有声音模式下拉了，更不会出现「跟随全局」这一项。
     assert '[["", "跟随全局"], ...AUDIO_MODE_OPTIONS]' not in MAIN_JS
 
 

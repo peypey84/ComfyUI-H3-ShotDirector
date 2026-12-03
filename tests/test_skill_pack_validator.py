@@ -456,3 +456,222 @@ def test_extension_manual_documents_the_current_landing_rules():
     assert "覆盖全局" in text
     # 旧的错误口径不能再出现。
     assert "globals.continuity_mode 在自产包导入端**不会落位**" not in text
+
+
+def _prompt_pack(rows, duration=8):
+    """只有一镜的包，镜头的 prompt_rows 由调用方给（其余字段最小可用）。"""
+
+    return _zip_of(
+        {
+            "pack.json": _manifest(),
+            "timeline.json": b"{}",
+            "shared_params/shared_params.json": b'{"prompt_text": ""}',
+            "asset_groups/01/group.json": _group(
+                1,
+                mode="T2VA",
+                continuity={"mode": "独立分镜"},
+                duration_seconds=duration,
+                prompt_rows=rows,
+                prompt={"detailed_description": ""},
+            ),
+        }
+    )
+
+
+def test_validator_flags_discontinuous_prompt_timeline():
+    """分行提示词必须首尾相接：中间空一段，导入端会整包失败，校验器必须提前拦住。
+
+    以前只查「是不是数组 / 有没有 text / 秒数是不是数字」，
+    所以一条 0–3 / 5–8 的时间轴能全绿通过，直到导入才炸。
+    """
+
+    path = _prompt_pack(
+        [
+            {"start": 0, "end": 3, "text": "第一段"},
+            {"start": 5, "end": 8, "text": "第二段"},
+        ]
+    )
+    try:
+        report = VALIDATOR.validate_pack(path)
+    finally:
+        os.unlink(path)
+    errors = [item for item in report.items if item["level"] == "ERROR"]
+    assert any(item["code"] == "PROMPT" for item in errors), report.items
+    assert any("不连续" in item["message"] for item in errors), errors
+
+
+def test_validator_flags_prompt_timeline_out_of_range():
+    """起点超出本镜时长：会拦下导入。
+
+    注意末行的 `end` 是例外——它固定＝时长，写别的只会被静默改写
+    （上面那条 WARN 测试覆盖的就是这种情况）。
+    """
+
+    path = _prompt_pack(
+        [
+            {"start": 0, "end": 5, "text": "第一段"},
+            {"start": 9, "end": 9, "text": "第二段"},
+        ],
+        duration=8,
+    )
+    try:
+        report = VALIDATOR.validate_pack(path)
+    finally:
+        os.unlink(path)
+    errors = [item for item in report.items if item["level"] == "ERROR"]
+    assert any("超出本镜时长" in item["message"] for item in errors), errors
+
+
+def test_validator_warns_when_prompt_timeline_will_be_rewritten():
+    """首行不从 0 / 末行不等于时长：不拦导入，但会被静默改写——必须给 WARN。"""
+
+    path = _prompt_pack(
+        [
+            {"start": 1, "end": 2.5, "text": "第一段"},
+            {"start": 2.5, "end": 5, "text": "第二段"},
+            {"start": 5, "end": 7.5, "text": "第三段"},
+        ]
+    )
+    try:
+        report = VALIDATOR.validate_pack(path)
+    finally:
+        os.unlink(path)
+    warns = [item for item in report.items if item["level"] == "WARN"]
+    assert any("改成 0" in item["message"] for item in warns), warns
+    assert any("改成 8" in item["message"] for item in warns), warns
+    assert not [item for item in report.items if item["level"] == "ERROR" and item["code"] == "PROMPT"]
+
+
+def test_validator_accepts_contiguous_prompt_timeline():
+    """首尾相接、正好铺满整镜：不给 PROMPT 的 WARN / ERROR。"""
+
+    path = _prompt_pack(
+        [
+            {"start": 0, "end": 2.5, "text": "第一段"},
+            {"start": 2.5, "end": 5, "text": "第二段"},
+            {"start": 5, "end": 8, "text": "第三段"},
+        ]
+    )
+    try:
+        report = VALIDATOR.validate_pack(path)
+    finally:
+        os.unlink(path)
+    noisy = [
+        item
+        for item in report.items
+        if item["code"] == "PROMPT" and item["level"] in ("WARN", "ERROR")
+    ]
+    assert not noisy, noisy
+
+
+# --------------------------------------------------------------------------- #
+# 调参说明的完备性：每个参数、每个档位都要在「第七章 参数调校」里有交代
+# --------------------------------------------------------------------------- #
+MANUAL = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作.md"
+
+
+def _tuning_chapter() -> str:
+    """说明书第七章（参数调校）的正文。"""
+
+    text = MANUAL.read_text(encoding="utf-8")
+    start = text.index("## 七、参数调校")
+    end = text.index("## 八、")
+    return text[start:end]
+
+
+def _pack_parameters() -> set[str]:
+    """包里**真正能写**的全部参数名（以导出端与状态层的键为准）。"""
+
+    import h3_shot_director.h3_official_vocab as vocab
+
+    state = st.default_control_desk_state()
+    shot = state["shots"][0]
+    names: set[str] = set(state["globals"])
+    for block in ("camera", "continuity", "sound", "production", "dialogue"):
+        names |= set(shot[block])
+    # group.json 顶层与各数组项的键（与导出端一致）
+    names |= {
+        "id", "title", "index", "mode", "duration_seconds", "prompt", "prompt_raw",
+        "prompt_rows", "subjects", "dialogue", "visible_text", "inline_blocks",
+        "visual_markers", "camera", "continuity", "production", "advanced_supplement",
+        "audio_mode", "references", "keyframes", "timeline", "loras", "negative",
+        "sound", "director_draft",
+        "material", "file", "alias", "role", "existing", "token",
+        "name", "category", "description", "pool_ids", "retention",
+        "kind", "speaker", "speaker_name", "kind_line", "language", "voice", "emotion",
+        "timbre_audio", "lip_sync", "context", "text", "start", "end",
+        "aspect_ratio", "resolution", "scheduler", "gpu_profile", "turbo",
+        "reference_quality", "acceleration", "unload_between_shots", "model_files",
+    }
+    # prompt 六段
+    names |= {
+        "subject_definitions", "summary", "retention_analysis",
+        "detailed_description", "overall_soundscape", "non_diegetic_music",
+    }
+    assert vocab.CAMERA_MOTION_TYPES  # 词表可用（20 个运镜在 2.3 已列）
+    return names
+
+
+def test_manual_explains_every_pack_parameter():
+    """每个参数都要在第七章出现。
+
+    这一条守的是「AI 拿说明书做包时，不会遇到一个没解释过的参数」——
+    加了新参数却忘了写怎么调，测试会直接红。
+    """
+
+    chapter = _tuning_chapter()
+    missing = sorted(name for name in _pack_parameters() if name not in chapter)
+    assert not missing, f"第七章没有解释这些参数：{missing}"
+
+
+def test_manual_covers_every_option_of_the_key_enums():
+    """关键枚举的**每一个档位**都要在第七章出现（知道往哪边调，才算会调）。"""
+
+    chapter = _tuning_chapter()
+    options: list[str] = []
+    options += list(st.CONTINUITY_MODES)
+    options += list(st.STEPS) and [str(item) for item in st.STEPS]
+    options += list(st.RESOLUTIONS)
+    options += list(st.ASPECT_RATIOS)
+    options += list(st.SCHEDULER_LABELS)
+    options += list(st.ACCELERATIONS)
+    options += list(st.N_GRID_CHOICES)
+    options += list(st.GRID_ORDER_CHOICES)
+    options += list(st.UNLOAD_BETWEEN_SHOTS)
+    options += [str(item) for item in st.CONTEXT_FRAME_CHOICES]
+    options += list(st.REFERENCE_QUALITIES)
+    options += list(st.AUDIO_MODES)
+    asked = sorted({str(item) for item in options if str(item).strip()})
+    missing = [value for value in asked if value not in chapter]
+    assert not missing, f"第七章没有交代这些档位：{missing}"
+
+
+def test_tuning_chapter_is_organised_for_an_ai_to_follow():
+    """调参章节必须是「默认 / 什么时候动 / 往哪边调」三列，且有剧本信号表。"""
+
+    chapter = _tuning_chapter()
+    for column in ("默认", "什么时候动它", "往哪边调"):
+        assert column in chapter, f"调参表缺少列：{column}"
+    assert "剧本信号" in chapter
+    # 打斗与 12GB 试跑这两条是最高频的组合，必须在信号表里。
+    assert "打斗" in chapter and "12GB" in chapter
+    # 也要明确「哪些不用调」，否则 AI 会去改 id / material 这类身份字段。
+    assert "不用调" in chapter
+
+
+def test_skill_covers_every_pack_parameter_too():
+    """技能手册（SKILL.md）也要能单独回答「这个参数怎么调」。
+
+    SKILL.md 是 AI 拿不到扩展目录时唯一能读的东西，所以参数名与关键档位
+    必须全在——身份字段在「字段速查」里，调参在「调参决策」里。
+    """
+
+    skill = HERE.parent / ".minimax" / "skills" / "h3sd-director-pack" / "SKILL.md"
+    text = skill.read_text(encoding="utf-8")
+    missing = sorted(name for name in _pack_parameters() if name not in text)
+    assert not missing, f"SKILL.md 里没有这些参数：{missing}"
+    assert "## 调参决策（剧本 → 菜单）" in text
+    assert "怎么调" in text
+    # 关键档位也要在（否则「知道有这参数」但不知道能选什么）。
+    for value in list(st.CONTINUITY_MODES) + list(st.N_GRID_CHOICES) + list(st.UNLOAD_BETWEEN_SHOTS):
+        assert value in text, f"SKILL.md 没有这个档位：{value}"

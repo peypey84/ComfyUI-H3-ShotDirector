@@ -187,3 +187,74 @@ def test_default_state_has_no_legacy_usage_fields():
     assert "usage" not in shot
     assert "usage_tweaks" not in shot
     assert shot["subjects"] == []
+
+
+def test_legacy_auto_unload_policy_becomes_unload_every_shot():
+    """「自动（模式家族变化时）」已取消：老项目读进来要归到「每镜都卸载」。
+
+    这一档只在下一镜要换权重家族时才卸载，跨镜照样顶显存；
+    但老项目不能因为一个档位被删就打不开，所以迁移而不是报错。
+    """
+
+    state = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "globals": {"unload_between_shots": "自动（模式家族变化时）"},
+            "shots": [{"id": "shot-1", "title": "镜头1", "mode": "T2VA"}],
+        }
+    )
+    assert state["globals"]["unload_between_shots"] == "每镜都卸载"
+    assert "自动（模式家族变化时）" not in st.UNLOAD_BETWEEN_SHOTS
+    assert st.UNLOAD_BETWEEN_SHOTS[0] == "每镜都卸载", "默认也必须是每镜卸载"
+
+
+def test_continuity_prev_output_survives_normalisation():
+    """续镜基准要能存住：文件名 + Take 号，路径可空（导演包跨机器只带文件名）。"""
+
+    state = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "shots": [
+                {
+                    "id": "shot-1",
+                    "title": "镜头1",
+                    "mode": "T2VA",
+                    "continuity": {
+                        "mode": "独立分镜",
+                        "prev_output": {
+                            "filename": "SH0001_Take2_8.0s_20step_00001_.mp4",
+                            "path": "H3ShotDirector/机甲/SH0001_Take2_8.0s_20step_00001_.mp4",
+                            "take": 2,
+                        },
+                    },
+                },
+                {
+                    "id": "shot-2",
+                    "title": "镜头2",
+                    "mode": "Ref2VA",
+                    "continuity": {
+                        "mode": "高级多参续镜",
+                        # 只有文件名，没有路径：导演包导进来的典型形态。
+                        "prev_output": {"filename": "SH0001_Take1_8.0s_4step_00001_.mp4"},
+                    },
+                },
+            ],
+        }
+    )
+    first = state["shots"][0]["continuity"]["prev_output"]
+    assert first["take"] == 2
+    assert first["path"].endswith("SH0001_Take2_8.0s_20step_00001_.mp4")
+    second = state["shots"][1]["continuity"]["prev_output"]
+    assert second["filename"] == "SH0001_Take1_8.0s_4step_00001_.mp4"
+    assert second["path"] == ""
+    assert second["take"] == 0
+
+
+def test_continuity_prev_output_defaults_to_none():
+    state = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "shots": [{"id": "shot-1", "title": "镜头1", "mode": "T2VA"}],
+        }
+    )
+    assert state["shots"][0]["continuity"]["prev_output"] is None

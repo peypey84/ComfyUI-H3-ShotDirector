@@ -136,10 +136,17 @@ function readFileAsBase64(file) {
  * @param {object} options
  * @param {File} options.file       用户选的文件
  * @param {object} options.state     当前总控台状态
+ * @param {boolean} [options.overwriteGlobals] 是否用包里的全局参数覆盖本机
  * @param {function} options.onImported 导入成功后的回调 (state, report)
  * @param {function} [options.onProgress] 进度回调 (已传字节, 总字节)
  */
-export async function importDirectorPack({ file, state, onImported, onProgress }) {
+export async function importDirectorPack({
+  file,
+  state,
+  overwriteGlobals = false,
+  onImported,
+  onProgress,
+}) {
   let token = "";
   if (file.size > DIRECT_POST_LIMIT) {
     // 大包：先分片传到服务端临时目录，再拿 token 去做真正的导入。
@@ -151,6 +158,9 @@ export async function importDirectorPack({ file, state, onImported, onProgress }
   // 带上当前状态：后端拿到它才能「并入当前项目」——
   // 不带的话后端只能基于默认空壳合并，等于把用户当前的镜头整个换掉。
   if (state) body.state = state;
+  // 勾了「覆盖全局」才落位分辨率/步数/种子/调度器/段间引导；
+  // 不勾则保持本机原样（默认不勾）。
+  body.overwrite_globals = Boolean(overwriteGlobals);
   const response = await api.fetchApi("/h3sd/director-pack/import", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -329,7 +339,7 @@ export async function openDirectorPackImport({ state, onImported, onChanged }) {
   input.addEventListener("change", async () => {
     const file = input.files?.[0];
     if (!file) return;
-    const confirmed = await confirmDialog({
+    const answer = await confirmDialog({
       title: "导入导演包",
       message: [
         `即将导入：${file.name}`,
@@ -337,18 +347,25 @@ export async function openDirectorPackImport({ state, onImported, onChanged }) {
         "导入内容会并入当前项目：新增分镜与素材，素材自动落到 input/H3ShotDirector/<项目名>/，",
         "并按包里标注的用途填进每一镜的主体参考素材。",
         "",
-        "全局提示词按包导入（包里没有公共提示词就保持原样）；",
-        "分辨率、步数、种子、Turbo 权重默认保持不变。",
+        "全局提示词按包导入（包里没有公共提示词就保持原样）。",
       ].join("\n"),
       confirmText: "导入",
+      checkbox: {
+        label:
+          "同时覆盖全局设置（分辨率 / 步数 / 种子 / 调度器 / 段间引导 / Turbo 权重）"
+          + "——不勾则全部保持本机原样",
+        defaultChecked: false,
+      },
     });
-    if (!confirmed) return;
+    if (!answer?.confirmed) return;
+    const overwriteGlobals = Boolean(answer.checked);
     let progress = null;
     try {
       progress = openImportProgress();
       const report = await importDirectorPack({
         file,
         state,
+        overwriteGlobals,
         onImported,
         onProgress: (done, total) => {
           const ratio = total ? done / total : 0;

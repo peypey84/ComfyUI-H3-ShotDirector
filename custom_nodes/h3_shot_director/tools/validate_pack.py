@@ -96,11 +96,15 @@ ROLE_BUCKET = {
 USAGE_BUCKETS = ("character", "background", "ambient")
 
 #: 自产包里「只写不读」的字段：写了不会报错，但导入后没有对应落位。
-WRITE_ONLY_GROUP_FIELDS = ("keyframes", "loras", "timeline")
+#: （keyframes 已从这份名单里移除：首尾帧的图片实体会随包走、导入端会绑。）
+WRITE_ONLY_GROUP_FIELDS = ("loras", "timeline")
 
 #: 逐镜时长的兜底值：包里没写时长时按导入端的兜底算（秒）。
 #: 与扩展 `control_desk_director_pack.DEFAULT_SHOT_SECONDS` 一致。
 DEFAULT_DURATION_SECONDS = 5.0
+
+#: 秒数比较的容差（浮点补齐后会留下 1e-15 级的尾巴，不能拿 == 比）。
+_EPS_SECONDS = 1e-6
 
 
 # --------------------------------------------------------------------------- #
@@ -140,6 +144,52 @@ def _load_official_vocab(path: Path | None) -> Any:
         return None
 
 
+def _find_state_module() -> Path | None:
+    """找扩展的状态层 ``control_desk_state.py``（宫格/分辨率/步数等取值的唯一来源）。"""
+
+    here = Path(__file__).resolve()
+    candidates = [here.parent.parent / "control_desk_state.py"]
+    for base in here.parents:
+        candidates.append(base / "custom_nodes" / "h3_shot_director" / "control_desk_state.py")
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def _load_state_module(path: Path | None) -> Any:
+    """动态加载状态层模块；读不到就返回 `None`（相关值域检查整段跳过）。
+
+    状态层自身只依赖同目录的纯模块（``core`` / ``h3_official_vocab`` / …），
+    所以把扩展目录临时放进 ``sys.path`` 就能直接加载，不需要装 ComfyUI。
+    """
+
+    if path is None:
+        return None
+    root = str(path.parent)
+    added = root not in sys.path
+    if added:
+        sys.path.insert(0, root)
+    try:
+        name = "h3sd_state_rules"
+        spec = importlib.util.spec_from_file_location(name, path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        # dataclass 在 exec 期间要靠 sys.modules 找到自己的模块，先注册。
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        return module
+    except Exception:  # noqa: BLE001 - 状态层读不到不能让校验器整个跑不起来
+        return None
+    finally:
+        if added:
+            try:
+                sys.path.remove(root)
+            except ValueError:
+                pass
+
+
 VOCAB_PATH = _find_official_vocab()
 _VOCAB = _load_official_vocab(VOCAB_PATH)
 DIALOGUE_KINDS: tuple[str, ...] = tuple(getattr(_VOCAB, "DIALOGUE_KINDS", None) or ())
@@ -156,6 +206,30 @@ VOCAB_AVAILABLE = bool(
     and DIALOGUE_LANGUAGES
     and CONTINUITY_PHRASES
     and VISUAL_RETENTION_MARKERS
+)
+
+#: 状态层那份：宫格 / 画面比例 / 分辨率 / 步数 / 生成策略 / 参考素材策略。
+#: 这些取值**只从源码读**，校验器不另抄一份（抄一份就会漂移）。
+_STATE_PATH = _find_state_module()
+_STATE = _load_state_module(_STATE_PATH)
+N_GRID_CHOICES: tuple[str, ...] = tuple(getattr(_STATE, "N_GRID_CHOICES", None) or ())
+GRID_ORDER_CHOICES: tuple[str, ...] = tuple(getattr(_STATE, "GRID_ORDER_CHOICES", None) or ())
+ASPECT_RATIOS: tuple[str, ...] = tuple(getattr(_STATE, "ASPECT_RATIOS", None) or ())
+RESOLUTIONS: tuple[str, ...] = tuple(getattr(_STATE, "RESOLUTIONS", None) or ())
+STEPS: tuple[int, ...] = tuple(getattr(_STATE, "STEPS", None) or ())
+SCHEDULER_LABELS: tuple[str, ...] = tuple(getattr(_STATE, "SCHEDULER_LABELS", None) or ())
+REFERENCE_QUALITIES: tuple[str, ...] = tuple(
+    getattr(_STATE, "REFERENCE_QUALITIES", None) or ()
+)
+AUDIO_MODES: tuple[str, ...] = tuple(getattr(_STATE, "AUDIO_MODES", None) or ())
+#: 状态层读到了没有：没读到时这几项值域检查**整段跳过**（照词表的做法）。
+STATE_AVAILABLE = bool(
+    _STATE is not None
+    and N_GRID_CHOICES
+    and GRID_ORDER_CHOICES
+    and ASPECT_RATIOS
+    and RESOLUTIONS
+    and STEPS
 )
 
 
@@ -386,10 +460,9 @@ def _check_globals(manifest: dict[str, Any], report: Report) -> None:
     continuity = str(globals_block.get("continuity_mode") or "")
     if continuity:
         if continuity in CONTINUITY_MODES:
-            report.warn(
+            report.ok(
                 "GLOB",
-                f"globals.continuity_mode =「{continuity}」在自产包导入端**不会落位**"
-                "（全局衔接方式不随包走）；每镜都要写死 continuity.mode",
+                f"globals.continuity_mode =「{continuity}」：接收方勾了「覆盖全局」才落位",
             )
         else:
             report.error(
@@ -399,19 +472,36 @@ def _check_globals(manifest: dict[str, Any], report: Report) -> None:
                 + "）",
             )
 
-    # globals 里哪些键会被导入端落位：只有这八个（加 Turbo 权重）。
-    if globals_block.get("duration_seconds") not in (None, "", False, 0):
-        report.warn(
-            "GLOB",
-            "globals.duration_seconds 在自产包导入端不会落位"
-            "（全局时长不随包走，逐镜时长才落位）",
+    # 全局参数（分辨率 / 步数 / 种子 / 调度器 / 时长 / 段间引导 / Turbo 权重）
+    # 只在接收方**勾选「覆盖全局」**时才落位；不勾则一律保持本机原样。
+    # 以前这里写「不会落位」，与实现已经对不上——会让制包的人白折腾。
+    landing = [
+        key
+        for key in (
+            "aspect_ratio",
+            "resolution",
+            "duration_seconds",
+            "steps",
+            "scheduler",
+            "context_frames",
+            "context_mode",
+            "context_redraw",
+            "keep_tail",
+            "mute",
+            "audio_mode",
         )
-    for key in ("context_frames", "context_mode", "context_redraw", "keep_tail", "reference_prev", "gpu_profile"):
-        if globals_block.get(key) not in (None, "", False, 0):
-            report.info(
-                "GLOB",
-                f"globals.{key} 在自产包导入端不会落位（只写不读）",
-            )
+        if globals_block.get(key) not in (None, "", False, 0)
+    ]
+    if landing:
+        report.info(
+            "GLOB",
+            "全局参数 " + " / ".join(landing) + " 会在接收方勾选「覆盖全局」时落位；"
+            "不勾则保持本机原样（这是导入确认框里的一个勾选项，默认不勾）",
+        )
+    if globals_block.get("gpu_profile") not in (None, "", False, 0):
+        report.info("GLOB", "globals.gpu_profile 只写不读：GPU 由接收方自动检测")
+    if globals_block.get("reference_prev") not in (None, "", False, 0):
+        report.info("GLOB", "globals.reference_prev 只写不读：该开关已取消，恒为 true")
 
 
 def _check_group_files(
@@ -490,7 +580,10 @@ def _check_group(
             f"{group_name}：duration_seconds = {duration} 秒短于 H3 要求的 {MIN_REFERENCE_SECONDS} 秒",
         )
 
-    _check_prompt(group_name, group, report)
+    _check_prompt(group_name, group, _group_duration(group), report)
+    _check_camera(group_name, group, report)
+    _check_production(group_name, group, report)
+    _check_keyframes(group_name, group, report)
     _check_continuity(group_name, group, mode, report)
     _check_materials(group_name, group, mode, report)
     # 台词、画面可见文字、视觉保留：值域一律查扩展那份官方词表。
@@ -501,7 +594,9 @@ def _check_group(
     _check_visual_markers(group_name, group, report)
 
 
-def _check_prompt(group_name: str, group: dict[str, Any], report: Report) -> None:
+def _check_prompt(
+    group_name: str, group: dict[str, Any], duration: float, report: Report
+) -> None:
     rows = group.get("prompt_rows")
     has_rows = isinstance(rows, list) and len(rows) > 0
     if rows is not None and not isinstance(rows, list):
@@ -520,6 +615,7 @@ def _check_prompt(group_name: str, group: dict[str, Any], report: Report) -> Non
                         f"{group_name}：prompt_rows 第 {position} 项的 {key} 不是数字",
                     )
         report.ok("PROMPT", f"{group_name}：分行提示词 {len(rows)} 行（优先于 prompt 落位）")
+        _check_prompt_timeline(group_name, rows, duration, report)
 
     prompt = group.get("prompt")
     if prompt is not None and not isinstance(prompt, dict):
@@ -552,6 +648,56 @@ def _check_prompt(group_name: str, group: dict[str, Any], report: Report) -> Non
                     "PROMPT",
                     f"{group_name}：prompt.{key} 不会直接落位（这三段按用途重生成，原文留在 prompt_raw）",
                 )
+
+
+def _check_prompt_timeline(
+    group_name: str, rows: list[Any], duration: float, report: Report
+) -> None:
+    """分行提示词的时间轴：与导入端**同一份规则**（直接调状态层的解析函数）。
+
+    这样校验器与导入端不会漂移：状态层改规则，这里自动跟着改。
+    越界 / 不连续 / 起点不递增 → ERROR（导入会整包失败，见
+    ``control_desk_state._resolve_prompt_rows``）；
+    首行 0、末行＝时长会被导入端**静默改写**，这里给 WARN 让人看见。
+    """
+
+    if _STATE is None:
+        report.info("PROMPT", f"{group_name}：读不到状态层，分行提示词的时间轴未校验")
+        return
+    resolver = getattr(_STATE, "_resolve_prompt_rows", None)
+    if resolver is None:
+        report.info("PROMPT", f"{group_name}：状态层没有时间轴解析函数，这项未校验")
+        return
+    items = [dict(row) for row in rows if isinstance(row, dict)]
+    # 副本交给状态层：它会就地补齐/取整，原值要留着比对「会不会被改写」。
+    original = [dict(row) for row in items]
+    try:
+        resolver(items, duration)
+    except ValueError as error:
+        report.error("PROMPT", f"{group_name}：分行提示词{error}")
+        return
+
+    first_start = _as_number(original[0].get("start")) if original else None
+    rewritten = False
+    if first_start is not None and abs(first_start) > _EPS_SECONDS:
+        report.warn(
+            "PROMPT",
+            f"{group_name}：分行提示词第1行起始秒 {first_start:g} 会被导入端改成 0（首行固定从 0 开始）",
+        )
+        rewritten = True
+    last_end = _as_number(original[-1].get("end")) if original else None
+    if last_end is not None and abs(last_end - duration) > _EPS_SECONDS:
+        report.warn(
+            "PROMPT",
+            f"{group_name}：分行提示词末行结束秒 {last_end:g} 会被导入端改成 {duration:g}"
+            "（末行固定＝本镜时长）",
+        )
+        rewritten = True
+    if not rewritten:
+        report.ok(
+            "PROMPT",
+            f"{group_name}：分行时间轴 {len(items)} 行首尾相接（0–{duration:g} 秒）",
+        )
 
 
 def _check_continuity(
@@ -891,6 +1037,102 @@ def _check_visible_text(
         _check_time_range("TEXT", label, item, duration, report)
 
 
+def _check_camera(group_name: str, group: dict[str, Any], report: Report) -> None:
+    """镜头设定里的两项宫格：取值只认状态层那一份枚举。"""
+
+    camera = group.get("camera")
+    if camera is None:
+        return
+    if not isinstance(camera, dict):
+        report.error("CAM", f"{group_name}：camera 必须是对象")
+        return
+    if not STATE_AVAILABLE:
+        return
+    for key, allowed, label in (
+        ("n_grid", N_GRID_CHOICES, "N 宫格"),
+        ("grid_order", GRID_ORDER_CHOICES, "宫格顺序"),
+    ):
+        value = str(camera.get(key) or "").strip()
+        if not value:
+            continue
+        if value not in allowed:
+            report.error(
+                "CAM",
+                f"{group_name}：camera.{key} =「{value}」不是合法的{label}（"
+                + " / ".join(allowed)
+                + "）",
+            )
+        else:
+            report.ok("CAM", f"{group_name}：{label} {value}")
+
+
+def _check_production(group_name: str, group: dict[str, Any], report: Report) -> None:
+    """逐镜生成参数覆盖：写歪了只会丢那一项，但制包时就该改干净。"""
+
+    production = group.get("production")
+    if production is None:
+        return
+    if not isinstance(production, dict):
+        report.error("PROD", f"{group_name}：production 必须是对象")
+        return
+    if not STATE_AVAILABLE:
+        return
+    checks = (
+        ("aspect_ratio", ASPECT_RATIOS, "画面比例"),
+        ("resolution", RESOLUTIONS, "分辨率"),
+        ("scheduler", SCHEDULER_LABELS, "生成策略"),
+        ("reference_quality", REFERENCE_QUALITIES, "参考素材策略"),
+        ("audio_mode", AUDIO_MODES, "声音模式"),
+    )
+    for key, allowed, label in checks:
+        if key not in production or production.get(key) in (None, ""):
+            continue
+        value = str(production.get(key))
+        if value not in allowed:
+            report.error(
+                "PROD",
+                f"{group_name}：production.{key} =「{value}」不是合法的{label}（"
+                + " / ".join(str(item) for item in allowed)
+                + "）",
+            )
+    steps = production.get("steps")
+    if steps not in (None, ""):
+        number = _as_int(steps)
+        if number is None or number not in STEPS:
+            report.error(
+                "PROD",
+                f"{group_name}：production.steps = {steps!r} 不在 "
+                + " / ".join(str(item) for item in STEPS)
+                + " 里",
+            )
+    seed = production.get("seed")
+    if seed not in (None, ""):
+        if _as_int(seed) is None:
+            report.error("PROD", f"{group_name}：production.seed 必须是整数，现在写的是 {seed!r}")
+
+
+def _check_keyframes(group_name: str, group: dict[str, Any], report: Report) -> None:
+    """首/尾帧：写了实体路径就要真的在包里，否则导入后那一镜跑不起来。"""
+
+    keyframes = group.get("keyframes")
+    if keyframes is None:
+        return
+    if not isinstance(keyframes, dict):
+        report.error("KEY", f"{group_name}：keyframes 必须是对象")
+        return
+    for key, label in (("first_frame", "首帧"), ("last_frame", "尾帧")):
+        file_name = str(keyframes.get(f"{key}_file") or "").strip()
+        name = str(keyframes.get(key) or "").strip()
+        if name and not file_name:
+            report.warn(
+                "KEY",
+                f"{group_name}：写了{label}文件名「{name}」但没写 "
+                f"keyframes.{key}_file（图片实体不在包里，导入后要自己重新绑）",
+            )
+        elif file_name:
+            report.ok("KEY", f"{group_name}：{label}实体 {file_name}")
+
+
 def _check_inline_blocks(
     group_name: str, group: dict[str, Any], duration: float, report: Report
 ) -> None:
@@ -958,6 +1200,15 @@ def _check_inline_blocks(
             report.error(
                 "BLK",
                 f"{label} 的 continuity =「{continuity}」不是官方四短语之一",
+            )
+        start = _as_number(block.get("start"))
+        end = _as_number(block.get("end"))
+        if start is not None and end is not None and end < start:
+            # 块的时间只是参考（真位置在正文里）：夹平即可，不拦导入。
+            report.warn(
+                "BLK",
+                f"{label} 的结束时间 {end:g} 早于开始时间 {start:g}，"
+                "导入时会按开始时间夹平（不拦导入）",
             )
         _check_time_range("BLK", label, block, duration, report)
 
@@ -1068,7 +1319,7 @@ def check_files_exist(archive: zipfile.ZipFile, report: Report) -> None:
             continue
         references = group.get("references")
         if not isinstance(references, list):
-            continue
+            references = []
         for reference in references:
             if not isinstance(reference, dict):
                 continue
@@ -1080,6 +1331,13 @@ def check_files_exist(archive: zipfile.ZipFile, report: Report) -> None:
                     "FILE",
                     f"{name}：素材文件「{file_name}」不在包里（导入报告会报「素材实体缺失」）",
                 )
+        # 首/尾帧的图片实体也要在包里：缺了的话那一镜导入后生成前会被拦下。
+        keyframes = group.get("keyframes")
+        if isinstance(keyframes, dict):
+            for key, label in (("first_frame", "首帧"), ("last_frame", "尾帧")):
+                file_name = str(keyframes.get(f"{key}_file") or "").strip()
+                if file_name and file_name not in name_set:
+                    report.error("FILE", f"{name}：{label}实体「{file_name}」不在包里")
 
 
 # --------------------------------------------------------------------------- #

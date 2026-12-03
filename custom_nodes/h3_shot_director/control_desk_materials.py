@@ -84,6 +84,20 @@ def input_root() -> str:
 _INVALID_PROJECT_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 
 
+def project_material_folder(project: str = "") -> str:
+    """项目素材目录名（``H3ShotDirector/`` 下面那一层）。
+
+    清洗规则只有这一份：非法字符换下划线 → 空白压成下划线 → 去掉首尾的 `` . _``。
+    前端按「这份素材属于哪个项目」过滤时用的就是这一层目录名，
+    两边必须一模一样（tests/test_project_material_scope.py 逐条比对）。
+    """
+
+    raw = str(project or "").strip()
+    cleaned = _INVALID_PROJECT_CHARS.sub("_", raw)
+    cleaned = re.sub(r"\s+", "_", cleaned).strip(". _")
+    return cleaned
+
+
 def project_subdir(project: str = "") -> str:
     """项目素材子目录：``H3ShotDirector/<项目名>``。
 
@@ -91,12 +105,60 @@ def project_subdir(project: str = "") -> str:
     旧素材还留在 ``H3ShotDirector/`` 根下，相对路径不变，照旧可用。
     """
 
-    raw = str(project or "").strip()
-    cleaned = _INVALID_PROJECT_CHARS.sub("_", raw)
-    cleaned = re.sub(r"\s+", "_", cleaned).strip(". _")
+    cleaned = project_material_folder(project)
     if not cleaned:
         return IMPORT_SUBDIR
     return f"{IMPORT_SUBDIR}/{cleaned}"
+
+
+def material_project_folder(filename: str) -> str:
+    """素材路径属于哪个项目目录（空串＝不属于任何项目）。
+
+    ``H3ShotDirector/<项目>/xxx`` → ``<项目>``；
+    ``H3ShotDirector/xxx``（旧素材，没有项目归属）与输入目录根下的文件 → 空串。
+    """
+
+    path = str(filename or "").replace("\\", "/")
+    prefix = f"{IMPORT_SUBDIR}/"
+    if not path.startswith(prefix):
+        return ""
+    rest = path[len(prefix) :]
+    head, separator, _tail = rest.partition("/")
+    if not separator or not head:
+        return ""
+    return head
+
+
+def material_belongs_to_project(filename: str, project: str = "") -> bool:
+    """这份素材是不是当前项目的。
+
+    口径是**严格**的：只认当前项目文件夹里的那些。别的项目目录里的、专属目录根下的
+    旧素材、输入目录根下的文件，都不是本项目的素材（项目文件夹之外的东西不进项目素材库）。
+
+    项目还没起名字时，它的素材目录就是专属目录的根（H3ShotDirector/）：
+    根下的文件算本项目的，别的项目子目录里的不算。
+    """
+
+    folder = project_material_folder(project)
+    root = f"{IMPORT_SUBDIR}/"
+    prefix = f"{root}{folder}/" if folder else root
+    path = str(filename or "").replace("\\", "/")
+    if not path.startswith(prefix):
+        return False
+    if not folder and "/" in path[len(prefix) :]:
+        return False
+    return True
+
+
+def scope_pool_to_project(pool: Any, project: str = "") -> list[dict[str, Any]]:
+    """把素材池裁成**当前项目**的那一份（别的项目的素材剔除）。"""
+
+    entries = normalise_material_pool(pool)
+    return [
+        entry
+        for entry in entries
+        if material_belongs_to_project(entry.get("filename", ""), project)
+    ]
 
 
 def resolve_browse_root(root: str = "") -> str:
@@ -430,8 +492,12 @@ __all__ = [
     "import_bytes_into_input_dir",
     "input_root",
     "list_input_files",
+    "material_belongs_to_project",
+    "material_project_folder",
     "move_into_input_dir",
+    "project_material_folder",
     "project_subdir",
+    "scope_pool_to_project",
     "resolve_browse_path",
     "resolve_browse_root",
     "resolve_input_path",

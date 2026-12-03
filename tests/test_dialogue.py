@@ -65,13 +65,12 @@ def _dialogue(speakers, language="Auto", continuity=""):
     }
 
 
-def _speaker(name="", subject="", voice="青年女声", emotion="冷静", accent="普通话", lines=None):
+def _speaker(name="", subject="", voice="青年女声", emotion="冷静", lines=None):
     return {
         "name": name,
         "subject": subject,
         "voice": voice,
         "emotion": emotion,
-        "accent": accent,
         "lines": lines if lines is not None else [],
     }
 

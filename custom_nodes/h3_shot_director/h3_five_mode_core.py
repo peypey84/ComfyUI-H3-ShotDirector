@@ -16,7 +16,6 @@ try:
     from .mention_core import compile_connected_mentions, scan_raw_mentions
     from .h3_official_vocab import (
         CAMERA_MOTION_VERBS,
-        DIALOGUE_ACCENT_PHRASES,
         DIALOGUE_EMOTION_PHRASES,
         DIALOGUE_VOICE_PHRASES,
         LEGACY_SPEED_WARNINGS,
@@ -47,7 +46,6 @@ except ImportError:  # direct pure-module tests
     from mention_core import compile_connected_mentions, scan_raw_mentions
     from h3_official_vocab import (  # type: ignore[no-redef]
         CAMERA_MOTION_VERBS,
-        DIALOGUE_ACCENT_PHRASES,
         DIALOGUE_EMOTION_PHRASES,
         DIALOGUE_VOICE_PHRASES,
         LEGACY_SPEED_WARNINGS,
@@ -102,6 +100,10 @@ _AT_MENTION_PATTERN = re.compile(r"@[\w\u4e00-\u9fff.-]+")
 _REFERENCE_TOKEN_PATTERN = re.compile(r"<(?:Picture|Video|Audio)\s+\d+>")
 #: 主体标签也会出现在正文里（``@主体名`` → ``<Subject N>``），编译时要认。
 _SUBJECT_TOKEN_PATTERN = re.compile(r"<(?:Picture|Video|Audio|Subject)\s+\d+>")
+#: 内联块定界符用的零宽字符（与 ``control_desk_dialogue.BLOCK_ALPHABET`` 一致）。
+#: 正文里残留的这些字符是**结构字符**，不能进最终提示词：
+#: 官方要求 ``<d>`` 内只有语言标签 + 用户原文。
+_BLOCK_MARKER_CHARS = frozenset(("\u200b", "\u2060", "\u200c", "\ufeff"))
 
 #: 官方规范里的六种任务类型（summary 段的前缀枚举）。
 #: 多个任务用 ``+`` 连接，同一类型不重复出现。
@@ -368,7 +370,11 @@ def _compile_global_prompt(
 def _dialogue_text(value: str) -> str:
     """Normalise one user-authored line without translating or rewriting it."""
 
-    text = str(value or "").strip()
+    # 零宽的块定界符残渣是结构字符，不能进 ``<d>``（官方要求里面只有
+    # 语言标签 + 用户原文）。合法定界符不会走到这里 —— 它已被编译成官方句。
+    text = "".join(
+        char for char in str(value or "") if char not in _BLOCK_MARKER_CHARS
+    ).strip()
     quote_pairs = (("“", "”"), ("「", "」"), ("『", "』"), ('"', '"'))
     for left, right in quote_pairs:
         if len(text) >= 2 and text.startswith(left) and text.endswith(right):
@@ -415,11 +421,12 @@ def speaker_identity_key(subject_name: Any = "", speaker_name: Any = "") -> str:
     return ("name:" + key) if key else ""
 
 
-def _delivery_phrase(voice: Any, emotion: Any, accent: Any) -> tuple[str, str]:
+def _delivery_phrase(voice: Any, emotion: Any) -> tuple[str, str]:
     """中文档位 → 英文「音色短语核心」与「完整语气短语」。
 
-    官方 base §5.4 要求说话人首次出现时给足识别信息（音高／音色／语速／口音），
-    所以声线与情绪要合成一个 ``in a …`` 短语，口音跟在后面。
+    官方 base §5.4 要求说话人首次出现时给足识别信息（音高／音色／语速／口音）。
+    本项目只落地音色与情绪两项：**口音／语速没有官方的可枚举口径**（官方指南
+    与 H3 模型卡都没有方言设定），挂假档位只会误导，所以不拼。
 
     返回 ``(核心名词短语, 完整语气短语)``：核心用于「没有主体标签」时当身份短语，
     完整短语用于「有主体标签」时当语气描述。
@@ -427,7 +434,6 @@ def _delivery_phrase(voice: Any, emotion: Any, accent: Any) -> tuple[str, str]:
 
     noun = DIALOGUE_VOICE_PHRASES.get(str(voice or ""), "")
     adj = DIALOGUE_EMOTION_PHRASES.get(str(emotion or ""), "")
-    tail = DIALOGUE_ACCENT_PHRASES.get(str(accent or ""), "")
     # 冠词统一在这里加一次：情绪形容词要落在冠词之后（a calm clear voice）。
     if noun:
         core = ("a " + " ".join(part for part in (adj, noun) if part)).strip()
@@ -436,8 +442,6 @@ def _delivery_phrase(voice: Any, emotion: Any, accent: Any) -> tuple[str, str]:
     else:
         core = ""
     text = "in " + core if core else ""
-    if tail:
-        text = (text + " " + tail).strip() if text else tail
     return core, text
 
 
@@ -855,7 +859,7 @@ def _speaker_identity(
     subject_name = str(speaker.get("subject") or "").strip()
     name = str(speaker.get("name") or "").strip()
     core, delivery = _delivery_phrase(
-        speaker.get("voice"), speaker.get("emotion"), speaker.get("accent")
+        speaker.get("voice"), speaker.get("emotion")
     )
     token = str(tokens.get(subject_name) or "")
     if token:
@@ -1057,7 +1061,6 @@ def _compile_speech_items(
             repeat = event["speaker_id"] in seen_speakers or not bool(speaker.get("first", True))
             delivery = base_delivery
             voice_phrase = _timbre_voice_phrase(speaker.get("voice"), speaker.get("emotion"))
-            accent_tail = DIALOGUE_ACCENT_PHRASES.get(str(speaker.get("accent") or ""), "")
             if timbre:
                 # 音色来源＝某路参考音频：官方 ref §7 的写法是
                 # 「using the <声线> timbre referenced from <Audio N>」。
@@ -1070,8 +1073,6 @@ def _compile_speech_items(
                     )
                 else:
                     delivery = f"in the reference timbre of {timbre}"
-                if accent_tail:
-                    delivery = f"{delivery} {accent_tail}"
             elif repeat:
                 delivery = "in the same voice"
             seen_speakers.add(str(event["speaker_id"]))

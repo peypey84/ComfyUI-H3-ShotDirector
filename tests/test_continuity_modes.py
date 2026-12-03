@@ -239,6 +239,27 @@ def test_reference_slots_are_dropped_in_non_ref2va_modes():
     assert state["shots"][1]["assets"]["images"][0]["enabled"] is False
 
 
+def test_reference_slots_come_back_after_switching_back_to_multi_ref():
+    """切走再切回来，用户勾好的参考素材要自己回来。
+
+    以前是直接置 False 且不记账：切一次模式，勾选就永久丢了，
+    用户只能一个个重新勾，还不知道是系统干的。
+    """
+
+    state = _two_shots(
+        second_continuity=st.CONTINUITY_FIRST_FRAME_MODE, second_mode="I2VA", reference=True
+    )
+    assert state["shots"][1]["assets"]["images"][0]["enabled"] is False
+    assert state["shots"][1]["assets"]["auto_disabled"] == ["m1"]
+
+    # 把这一镜切回多参：自动关掉的那一位要恢复。
+    state["shots"][1]["mode"] = "Ref2VA"
+    state["shots"][1]["continuity"]["mode"] = st.CONTINUITY_MULTI_REF_MODE
+    restored = st.parse_control_desk_state(state)
+    assert restored["shots"][1]["assets"]["images"][0]["enabled"] is True
+    assert restored["shots"][1]["assets"]["auto_disabled"] == []
+
+
 def test_first_frame_mode_runs_the_first_frame_shot_without_manual_binding():
     """首帧续镜 + 首帧模式：首帧由上一镜注入，不要求用户手动绑。"""
 

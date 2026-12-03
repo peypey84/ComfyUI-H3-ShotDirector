@@ -622,3 +622,292 @@ def test_import_reports_a_conflict_whose_root_is_the_global_continuity_mode():
     assert first["continuity"] == "多参续镜", f"冲突要报对生效衔接方式：{first}"
     assert first["root"] == "global", f"冲突要报对根因（跟随全局）：{first}"
     assert "独立分镜" in first["candidates"], f"独立分镜永远是可选项：{first}"
+
+
+# --------------------------------------------------------------------------- #
+# 本轮补齐的往返项：宫格、额外导演要求、逐镜生成参数、首尾帧实体、判重、时间轴
+# --------------------------------------------------------------------------- #
+def _rich_state() -> dict:
+    """一镜首帧 + 9 宫格 + 额外导演要求 + 逐镜 20 步 / 固定种子 / 720p。"""
+
+    relative = _make_input_file()
+    return {
+        "schema": st.CONTROL_DESK_SCHEMA,
+        "project": {"name": "短片"},
+        "globals": {"duration_seconds": 5, "resolution": "480p", "steps": 12},
+        "materials": {
+            "pool": [
+                {"id": "m1", "kind": "image", "filename": relative, "alias": "首帧图"},
+            ]
+        },
+        "shots": [
+            {
+                "id": "shot-1",
+                "title": "镜头1",
+                "mode": "I2VA",
+                "prompt_text": "推门走进来",
+                "director_draft": "推门走进来，停在门口",
+                "continuity": {"mode": "独立分镜"},
+                "camera": {
+                    "n_grid": "9宫格",
+                    "grid_order": "自定义顺序（写入自由提示词）",
+                },
+                "advanced_supplement": "片尾字幕用宋体",
+                "production": {
+                    "steps": 20,
+                    "seed": 20261202,
+                    "resolution": "720p",
+                    "aspect_ratio": "9:16 竖屏",
+                    "scheduler": "稳定对照",
+                    "reference_quality": "max",
+                },
+                "assets": {"first_frame": {"pool_id": "m1", "enabled": True}},
+            }
+        ],
+    }
+
+
+def test_round_trip_keeps_the_grid_settings():
+    """N 宫格与宫格顺序属于「镜头设定」，往返必须一致。"""
+
+    merged, _report = pack.import_pack(
+        _export(_rich_state()), state=None, overwrite_globals=True
+    )
+    camera = merged["shots"][0]["camera"]
+    assert camera["n_grid"] == "9宫格"
+    assert camera["grid_order"] == "自定义顺序（写入自由提示词）"
+
+
+def test_round_trip_keeps_the_advanced_supplement():
+    merged, _report = pack.import_pack(
+        _export(_rich_state()), state=None, overwrite_globals=True
+    )
+    assert merged["shots"][0]["advanced_supplement"] == "片尾字幕用宋体"
+
+
+def test_round_trip_keeps_the_per_shot_production_overrides():
+    """逐镜覆盖的生成参数：步数 / 种子 / 分辨率 / 画幅 / 策略全要跟着走。"""
+
+    merged, _report = pack.import_pack(
+        _export(_rich_state()), state=None, overwrite_globals=True
+    )
+    production = merged["shots"][0]["production"]
+    assert production["steps"] == 20
+    assert production["seed"] == 20261202
+    assert production["resolution"] == "720p"
+    assert production["aspect_ratio"] == "9:16 竖屏"
+    assert production["scheduler"] == "稳定对照"
+    assert production["reference_quality"] == "max"
+
+
+def test_round_trip_keeps_the_first_frame_entity():
+    """首帧图片实体要真的进包：只有文件名的包导进来生成前会被拦下。"""
+
+    import io
+    import zipfile
+
+    payload = _export(_rich_state())
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        names = set(archive.namelist())
+    assert "asset_groups/01/FirstFrame.png" in names
+
+    merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    slot = merged["shots"][0]["assets"]["first_frame"]
+    assert slot["enabled"] is True
+    assert slot["pool_id"], "首帧要绑到本机素材池上"
+    assert report["missing"] == []
+
+
+def test_invalid_production_values_are_skipped_not_fatal():
+    """某一项生成参数写歪只丢这一项，不能让整包导入失败。"""
+
+    payload = _rewrite_group(
+        _export(_rich_state()),
+        1,
+        lambda group: {**group, "production": {**group["production"], "scheduler": "不存在的策略"}},
+    )
+    merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"], "整包不该因为一项参数写歪就导不进来"
+    production = merged["shots"][0]["production"]
+    assert production["scheduler"] is None, "非法值要丢掉，回落跟随全局"
+    assert production["steps"] == 20, "别的项不受牵连"
+    assert any("scheduler" in item for item in report["skipped"]), report["skipped"]
+
+
+def test_import_keeps_local_globals_unless_asked_to_overwrite():
+    """不勾「覆盖全局」时，分辨率等全局参数保持本机原样。"""
+
+    base = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "globals": {"resolution": "1080p", "steps": 8},
+            "shots": [{"id": "shot-1", "title": "本机镜头", "mode": "T2VA"}],
+        }
+    )
+    _merged, report = pack.import_pack(
+        _export(_rich_state()), state=base, overwrite_globals=False
+    )
+    assert report["globals_kept"] is True
+
+
+def test_overwrite_globals_lands_the_pack_values():
+    base = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "globals": {"resolution": "1080p", "steps": 8},
+            "shots": [{"id": "shot-1", "title": "本机镜头", "mode": "T2VA"}],
+        }
+    )
+    merged, report = pack.import_pack(
+        _export(_rich_state()), state=base, overwrite_globals=True
+    )
+    assert report["globals_kept"] is False
+    assert merged["globals"]["resolution"] == "480p"
+
+
+def test_reimport_updates_instead_of_appending():
+    """同一个包导入两次：第二次按更新处理，不追加重复镜头。"""
+
+    payload = _export(_rich_state())
+    base = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "shots": [
+                {
+                    "id": "shot-1",
+                    "title": "我自己的镜头",
+                    "mode": "T2VA",
+                    "prompt_text": "我自己写的",
+                    "director_draft": "我自己写的",
+                }
+            ],
+        }
+    )
+    first, first_report = pack.import_pack(payload, state=base, overwrite_globals=False)
+    assert first_report["added_shots"] == 1
+    assert len(first["shots"]) == 2
+
+    again, again_report = pack.import_pack(payload, state=first, overwrite_globals=False)
+    assert len(again["shots"]) == 2, "同一个包再导一次不该多出一个镜头"
+    assert again_report["added_shots"] == 0
+    assert again_report["updated_shots"] == 1
+
+
+def test_own_timeline_only_pack_keeps_the_project_name():
+    """只有 timeline.json 的自产包：走自己的清单分支，项目名不能丢。
+
+    以前这种包会被当成第三方 v5 时间轴：项目名变成「第三方时间轴」，
+    每镜提示词与素材全空，报告却写「导入成功」。
+    """
+
+    import io
+    import json
+    import zipfile
+
+    timeline = {
+        "schema": pack.TIMELINE_SCHEMA,
+        "project": {"name": "短片"},
+        "shots": [
+            {
+                "index": 1,
+                "id": "shot-1",
+                "title": "镜头1",
+                "mode": "T2VA",
+                "duration_seconds": 5,
+                "start": 0,
+                "length": 120,
+            }
+        ],
+    }
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("timeline.json", json.dumps(timeline, ensure_ascii=False))
+
+    merged, report = pack.import_pack(buffer.getvalue(), state=None, overwrite_globals=False)
+    assert report["project"] == "短片"
+    assert report["format"] == pack.TIMELINE_SCHEMA
+    assert len(merged["shots"]) == 1, "清单里的镜头要建出来"
+    assert merged["shots"][0]["mode"] == "T2VA"
+    assert any("只有镜头清单" in item for item in report["dropped_sections"]), report["dropped_sections"]
+
+
+def test_inline_block_end_before_start_is_clamped():
+    """内联块时间只是参考：end < start 夹平即可，不拦导入。"""
+
+    payload = _rewrite_group(
+        _export(_state()),
+        1,
+        lambda group: {
+            **group,
+            "inline_blocks": [
+                {
+                    "id": "d1",
+                    "kind": "dialogue",
+                    "speaker": "女主角",
+                    "kind_line": "dialogue",
+                    "language": "Chinese",
+                    "start": 3.0,
+                    "end": 1.0,
+                    "text": "",
+                }
+            ],
+        },
+    )
+    merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    block = merged["shots"][0]["inline_blocks"][0]
+    assert block["end"] >= block["start"], "结束时间不能早于开始时间"
+    assert any("结束时间早于开始时间" in item for item in report["skipped"]), report["skipped"]
+
+
+# --------------------------------------------------------------------------- #
+# 续镜基准：本镜承接上一镜的哪一个 Take
+# --------------------------------------------------------------------------- #
+def test_export_carries_prev_output_as_filename_and_take_only():
+    """续镜基准只带文件名与 Take 号，**不带本机路径**。
+
+    路径跨机器必然失效（接收方的 output 目录结构不同），带过去只会让
+    导入端以为找到了、实际指向一个不存在的文件。
+    """
+
+    import io
+    import json
+    import zipfile
+
+    state = _state()
+    state["shots"][0]["continuity"] = {
+        "mode": "独立分镜",
+        "prev_output": {
+            "filename": "SH0001_Take2_8.0s_20step_00001_.mp4",
+            "path": "H3ShotDirector/短片/SH0001_Take2_8.0s_20step_00001_.mp4",
+            "take": 2,
+        },
+    }
+    payload = _export(state)
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        group = json.loads(archive.read("asset_groups/01/group.json").decode("utf-8"))
+    assert group["continuity"]["prev_output"] == {
+        "filename": "SH0001_Take2_8.0s_20step_00001_.mp4",
+        "take": 2,
+    }, group["continuity"].get("prev_output")
+
+
+def test_import_clears_prev_output_when_the_take_is_missing_locally():
+    """包里指定的 Take 在本机认不回：清空并记 skipped，退回「自动（最新）」。
+
+    不能让用户以为「我选了 Take2」，实际接的却是别的片子。
+    """
+
+    payload = _rewrite_group(
+        _export(_state()),
+        1,
+        lambda group: {
+            **group,
+            "continuity": {
+                **group.get("continuity", {}),
+                "prev_output": {"filename": "SH9999_Take9_不存在.mp4", "take": 9},
+            },
+        },
+    )
+    merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["shots"][0]["continuity"]["prev_output"] is None
+    assert any("续镜基准" in item for item in report["skipped"]), report["skipped"]

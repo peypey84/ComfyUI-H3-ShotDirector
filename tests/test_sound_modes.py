@@ -395,17 +395,18 @@ def test_graph_wires_reference_videos_by_the_enabled_order():
 # 5. 界面契约：模式决定显隐，「值等于全局」即跟随
 # --------------------------------------------------------------------------- #
 def test_drawer_sections_follow_the_audio_mode():
-    assert "soundGrid.append(modeField, sourceAudioBox, audioMarksField)" in MAIN_JS
-    assert "soundGrid.append(modeField, sourceAudioBox, environmentField, musicField, audioMarksField)" in MAIN_JS
+    assert "soundGrid.append(modeNote, sourceAudioBox, audioMarksField)" in MAIN_JS
+    assert "soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField)" in MAIN_JS
     assert "静音镜头不出音轨，整体声景与非叙事配乐会写成 N/A" in MAIN_JS
     assert "if (muted) return;" in MAIN_JS  # D 段静音早退
 
 
 def test_drawer_has_no_follow_global_option():
     assert '[["", "跟随全局"], ...AUDIO_MODE_OPTIONS]' not in MAIN_JS
-    assert "AUDIO_MODE_OPTIONS,\n      effectiveMode," in MAIN_JS
-    # 选回全局值 → 存 null（跟随），改别的值 → 存具体值。
-    assert "value === state.globals?.audio_mode ? null : value" in MAIN_JS
+    # 抽屉里的声音模式菜单已经下线：设置只剩右栏「分镜参数 → 声音模式」。
+    assert "modeSelect" not in MAIN_JS
+    assert 'overrideRow("声音模式"' in MAIN_JS
+    # 底层 null 仍表示跟随：与全局同值归一成 null（全局改了本镜跟着变）。
     assert "own && own === base.globals.audio_mode ? null : own" in COMMON_JS
 
 

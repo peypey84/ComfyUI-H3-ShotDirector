@@ -278,11 +278,14 @@ SOUND_DIRECTOR_STATES = (
     "关闭：只用导演台提示词",
 )
 MAX_DIALOGUE_SPEAKERS = MAX_PICTURE_COUNT
-LANGUAGE_ACCENTS = (
+#: 台词语言选项（**项目口径**）。
+#:
+#: 2026-11-29：原表里的「粤语／四川话／东北话」三个方言档位已删除。官方提示词
+#: 指南与 MiniMax H3 模型卡都没有方言设定（官方文档里 ``dialect`` 0 命中），
+#: 而这三条在本项目里映射到的语言标签都是 ``Chinese`` —— 选它们与选「普通话」
+#: 产出的提示词逐字相同，是个空转的下拉。
+LANGUAGE_OPTIONS = (
     "普通话",
-    "粤语",
-    "四川话",
-    "东北话",
     "英语",
     "日语",
     "韩语",
@@ -320,14 +323,29 @@ LIP_SYNC_PRIORITIES = (
 
 _LANGUAGE_TAGS = {
     "普通话": "Chinese",
-    "粤语": "Chinese",
-    "四川话": "Chinese",
-    "东北话": "Chinese",
     "英语": "English",
     "日语": "Japanese",
     "韩语": "Korean",
     "跟随台词自动判断": "Auto",
 }
+
+
+def _detect_spoken_language(text: str) -> str:
+    """按字形证据判定台词语言（与台词块同一套规则）。
+
+    「跟随台词自动判断」要真的去判断 —— 不能把 ``[Auto]`` 当语言标签写进正文。
+    """
+
+    value = str(text or "")
+    if re.search(r"[\u3040-\u30ff]", value):
+        return "Japanese"
+    if re.search(r"[\uac00-\ud7af]", value):
+        return "Korean"
+    latin = len(re.findall(r"[A-Za-z]", value))
+    cjk = len(re.findall(r"[\u3400-\u9fff]", value))
+    if latin >= 2 and latin > cjk:
+        return "English"
+    return "Chinese"
 
 ASPECT_RATIOS = {
     "16:9 横屏": (16, 9),
@@ -1151,7 +1169,7 @@ def build_h3_dialogue_audio_prompt(
     speaker_count: int = 1,
     speakers: Sequence[tuple[str, str, str, str]] = (),
     alias_to_token: dict[str, str] | None = None,
-    language_accent: str = LANGUAGE_ACCENTS[0],
+    language_accent: str = LANGUAGE_OPTIONS[0],
     lip_sync_priority: str = LIP_SYNC_PRIORITIES[0],
     environment_sound: str = "",
     background_music: str = "",
@@ -1179,8 +1197,8 @@ def build_h3_dialogue_audio_prompt(
             spoken_character_count=0,
             recommended_character_limit=max(8, math.ceil(duration * 3)),
         )
-    if language_accent not in LANGUAGE_ACCENTS:
-        raise ValueError(f"不支持的语言/口音：{language_accent}")
+    if language_accent not in LANGUAGE_OPTIONS:
+        raise ValueError(f"不支持的语言：{language_accent}")
     if lip_sync_priority not in LIP_SYNC_PRIORITIES:
         raise ValueError(f"不支持的口型策略：{lip_sync_priority}")
     if len(speakers) < count:
@@ -1227,6 +1245,10 @@ def build_h3_dialogue_audio_prompt(
         )
 
     language_tag = _LANGUAGE_TAGS[language_accent]
+    if language_tag == "Auto":
+        language_tag = _detect_spoken_language(
+            " ".join(line for _, _, _, _, line in selected_lines)
+        )
     dialogue_lines: list[str] = []
     for slot, identity, voice, emotion, line in selected_lines:
         speaker_id = f"S{slot}"
