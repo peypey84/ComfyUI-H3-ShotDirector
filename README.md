@@ -684,7 +684,7 @@ AI 读扩展目录就能拿到全部规则：
 
 | 文件 | 作用 |
 |------|------|
-| `custom_nodes/h3_shot_director/docs/导演包制作.md` | 权威全文：包结构 + 每个 JSON 字段表 + 「字段 → 落到界面哪里」对照 + 硬约束 + 最小可用模板 |
+| `custom_nodes/h3_shot_director/docs/导演包制作规范_完整版.md` | 权威全文：包结构 + 每个 JSON 字段表 + 「字段 → 落到界面哪里」对照 + 硬约束 + 最小可用模板 |
 | `custom_nodes/h3_shot_director/tools/validate_pack.py` | 校验器（只查不改）：结构、取值范围、模式与衔接方式相容性、素材文件是否在包里 |
 | `custom_nodes/h3_shot_director/docs/官方提示词规范.md` | 官方提示词规范速查：基础三段式 + 全参考六段式的逐条规则、官方固定句、运镜/切镜/台词词表，以及「规范 → 代码位置」和「与官方原文差异」两张对照表 |
 | `custom_nodes/h3_shot_director/docs/official/` | 官方两份指南原文存档（`VIDEO_PROMPT_WRITING_GUIDE_base_en.md` / `..._ref_en.md`），抓取日期 2026-11-27 |

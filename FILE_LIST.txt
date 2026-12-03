@@ -30,8 +30,8 @@ H3镜导台 / ShotDirector · 交付清单 v0.92
   custom_nodes/h3_shot_director/core.py  78.0 KB (79875 B)  sha256:4e918e205d383268df11e4cad1d10fae440c0ec224fbfdc87beda9bb04256a0c
   custom_nodes/h3_shot_director/docs/official/VIDEO_PROMPT_WRITING_GUIDE_base_en.md  15.4 KB (15773 B)  sha256:2cfebc096a6e08370f288d468d90b60f7f9bcb938f94bf090816e910e48e75fc
   custom_nodes/h3_shot_director/docs/official/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md  23.0 KB (23553 B)  sha256:1e574f356716ad55612247ffb7bbccbcdb484ad96599d63c7dca1af186b1fab7
-  custom_nodes/h3_shot_director/docs/官方提示词规范.md  30.2 KB (30913 B)  sha256:e0bac3b4648179d0369c085eda66aa3a8a66c7f2ba14e6a9de6d1ff9ca58de91
-  custom_nodes/h3_shot_director/docs/导演包制作.md  58.0 KB (59390 B)  sha256:0512af7747529e5da482d57f0c44d194d9a3bd93a890110ebd75a935ca424199
+  custom_nodes/h3_shot_director/docs/官方提示词规范.md  30.2 KB (30945 B)  sha256:d7367c5de934fe66eb27587c22c2f915b189b8f5b7285478aaaf24d21bc6f7e2
+  custom_nodes/h3_shot_director/docs/导演包制作规范_完整版.md  59.6 KB (61041 B)  sha256:835325fc7535dd92fa087c37266e89955fc3a61156a9f5fa31dc9fa45f5f81d6
   custom_nodes/h3_shot_director/h3_five_mode_core.py  90.5 KB (92661 B)  sha256:3e2981b83b87a0f8d8dd28b9482a78ceb61ac86d9820d2a8d96cc324e9a2cd9e
   custom_nodes/h3_shot_director/h3_five_mode_nodes.py  108.3 KB (110895 B)  sha256:db704f9a616513b15acf9e99cc0815db8ddab3ef18bbc4e6d501ae722c59d8c5
   custom_nodes/h3_shot_director/h3_motion_context_nodes.py  10.7 KB (10947 B)  sha256:c98ab103b488a6f6d70a4b2b0f3735168b911b01b802e44605d4501d21fa9ad6
@@ -41,7 +41,7 @@ H3镜导台 / ShotDirector · 交付清单 v0.92
   custom_nodes/h3_shot_director/LICENSE  11.1 KB (11369 B)  sha256:cc685c7d6e78da3895e7e7010d04b2ab7646ecee37db21f783f06d11ca5ae3f4
   custom_nodes/h3_shot_director/mention_core.py  6.0 KB (6175 B)  sha256:45b0b245fb38dfc57c3be4fe2a16690025dfc028ba053c28259bc71032ed8a03
   custom_nodes/h3_shot_director/nodes.py  108.6 KB (111220 B)  sha256:bec3d58f12106c3ba41191d53903e45df086665a71febb80494b970afbd45e9a
-  custom_nodes/h3_shot_director/README.md  24.5 KB (25134 B)  sha256:5f60a0dfb54af79b40faadcd58b322f09abe824087f70f08f69df3ab504d78bc
+  custom_nodes/h3_shot_director/README.md  24.6 KB (25166 B)  sha256:a91488272b6091b9405bd43dc4528bc7dd5958d7f4c8f62fb74ca3a3ce9e6393
   custom_nodes/h3_shot_director/tools/validate_pack.py  54.2 KB (55547 B)  sha256:b23e2cc69f840355b10bb450c671be2d34a269119db48e2ed59a197a854a1073
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/__init__.py  1.4 KB (1389 B)  sha256:095157467eb7aedffd6ee3187390425fc2b15058c7fe8330d6c60eaf583e7605
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/h3_context_patches.py  17.1 KB (17491 B)  sha256:9f653410be9542172ebb70536cec6113afdae0cccd4eaa828ed4dac069c63797

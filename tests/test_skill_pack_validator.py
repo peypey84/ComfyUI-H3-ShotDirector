@@ -432,7 +432,7 @@ def test_validator_copies_are_identical():
 
 def test_extension_ships_the_pack_manual():
     """说明书必须**随扩展一起走**——不然分发后别人的 AI 读不到规则。"""
-    manual = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作.md"
+    manual = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作规范_完整版.md"
     assert manual.is_file(), f"扩展里缺少说明书：{manual}"
     text = manual.read_text(encoding="utf-8")
     for needle in (
@@ -449,7 +449,7 @@ def test_extension_ships_the_pack_manual():
 
 def test_extension_manual_documents_the_current_landing_rules():
     """说明书里不能留旧口径（全局衔接方式现在会落位了）。"""
-    manual = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作.md"
+    manual = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作规范_完整版.md"
     text = manual.read_text(encoding="utf-8")
     # 全局衔接方式：勾「覆盖全局」时随包落位（这是修好之后的口径）。
     assert "continuity_mode" in text
@@ -567,7 +567,7 @@ def test_validator_accepts_contiguous_prompt_timeline():
 # --------------------------------------------------------------------------- #
 # 调参说明的完备性：每个参数、每个档位都要在「第七章 参数调校」里有交代
 # --------------------------------------------------------------------------- #
-MANUAL = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作.md"
+MANUAL = HERE.parent / "custom_nodes" / "h3_shot_director" / "docs" / "导演包制作规范_完整版.md"
 
 
 def _tuning_chapter() -> str:
