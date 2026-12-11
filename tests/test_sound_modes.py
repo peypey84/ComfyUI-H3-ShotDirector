@@ -267,6 +267,18 @@ def test_runtime_gets_the_selection_and_the_retention():
     assert upload["inputs"]["retention"] == "fully_copy"
 
 
+def test_lipsync_wires_through_the_same_source_audio_path():
+    """「对口型」与「使用原声」共用取轨与保留关系，只是 audio_mode 值不同。"""
+
+    state = _state(audio_mode="lipsync", source_audio="audio:1", videos=1, video_audio=(True,), audios=1)
+    graph, _ = _build_graph(state)
+    runtime = _node_by_suffix(graph, "shot1_runtime")
+    assert runtime["inputs"]["audio_mode"] == "lipsync"
+    assert runtime["inputs"]["source_audio_select"] == "audio:1"
+    shot = st.resolve_control_desk_plan(state)["shots"][0]
+    assert shot["references"]["audios"][0]["retention"] == "fully_copy"
+
+
 def test_runtime_module_uses_the_shared_rule():
     """运行期不能自己再写一套选择逻辑（它依赖 ComfyUI/torch，测试里导入不了）。"""
 
