@@ -127,10 +127,13 @@ LEGACY_RENAMED_CONTROL_DESK_SCHEMAS = (
 MODES = ("T2VA", "I2VA", "FL2VA", "L2VA", "Ref2VA")
 #: 一镜结束后的卸载策略。
 #:
-#: - ``每镜都卸载``：每一镜结束都卸载并清空显存（**默认，也是本地跑片最稳的一档**）。
-#:   跨镜时权重家族（Ref2VA ↔ FL2VA）会变、出片与落盘也要吃显存，
-#:   留着上一镜的权重不释放，连续跑几镜就顶到上限；
-#: - ``不卸载``：保持旧行为，权重一直挂在显存里。只在单镜、或显存明显富余时用。
+#: 成片生成器已按「编码 → 采样 → 解码」分阶段加载并卸载，语言核心与主模型
+#: 不会同时挂在显存里；这一项只决定镜与镜之间要不要再兜底卸一次：
+#:
+#: - ``每镜都卸载``：镜间屏障 + 再清一次显存（**默认，也是本地跑片最稳的一档**）；
+#: - ``不卸载``：镜间只当顺序屏障，不额外卸载（两镜仍然不会并发）。
+#:
+#: 两档都会保留 ``H3SD_UnloadModels`` 节点，它是「两镜不并发」的屏障。
 UNLOAD_BETWEEN_SHOTS = (
     "每镜都卸载",
     "不卸载",
@@ -158,7 +161,9 @@ RESOLUTIONS = ("360p", "480p", "512p", "720p", "768p（原生分辨率）", "108
 MIN_DURATION_SECONDS = 2.0
 MAX_DURATION_SECONDS = 15.0
 DURATION_STEP_SECONDS = 0.1
-STEPS = (8, 10, 12, 15, 20)
+#: 步数枚举。4 是给 4 步 Turbo 权重留的档（权重上限低于所选步数时仍会被静默下压，
+#: 见 :func:`effective_steps_for`——那是有意保留的行为，不是遗漏）。
+STEPS = (4, 8, 10, 12, 15, 20)
 MIN_REFERENCE_SECONDS = 2.0
 MAX_REFERENCE_SECONDS = 15.0
 MAX_REFERENCE_TOTAL_SECONDS = 15.0
@@ -268,14 +273,26 @@ MAX_CONTEXT_REDRAW = 0.95
 #: 比对时留一点余量，避免 0.1+0.2 这种浮点误差被判成「不连续」。
 _EPS = 1e-6
 
-#: 声音模式：生成声音 / 使用原声 / 静音（取代原来的静音布尔）。
+#: 声音模式：生成声音 / 使用原声 / 对口型 / 静音（取代原来的静音布尔）。
+#:
+#: 「对口型」与「使用原声」取轨规则相同，区别在画面：使用原声是采样完再换轨
+#: （画面按模型自己的节奏唱），对口型把原声编码进采样（画面跟着原声做口型）。
 AUDIO_MODE_GENERATE = "generate"
 AUDIO_MODE_SOURCE = "source"
+AUDIO_MODE_LIPSYNC = "lipsync"
 AUDIO_MODE_MUTE = "mute"
-AUDIO_MODES = (AUDIO_MODE_GENERATE, AUDIO_MODE_SOURCE, AUDIO_MODE_MUTE)
+AUDIO_MODES = (
+    AUDIO_MODE_GENERATE,
+    AUDIO_MODE_SOURCE,
+    AUDIO_MODE_LIPSYNC,
+    AUDIO_MODE_MUTE,
+)
+#: 需要原声轨的两档：取轨、保留关系、「原声轨来自」都按同一套规则走。
+AUDIO_SOURCE_MODES = (AUDIO_MODE_SOURCE, AUDIO_MODE_LIPSYNC)
 AUDIO_MODE_LABELS = {
     AUDIO_MODE_GENERATE: "生成声音",
     AUDIO_MODE_SOURCE: "使用原声",
+    AUDIO_MODE_LIPSYNC: "对口型（原声驱动）",
     AUDIO_MODE_MUTE: "静音",
 }
 
@@ -1581,8 +1598,9 @@ def allowed_modes_for_lora(lora_name: str) -> tuple[str, ...]:
 def effective_steps_for(steps: Any, lora_name: str) -> int:
     """实际采样步数：``min(参数步数, 权重上限)``。
 
-    权重上限本身（4 步 / 8 步）不在界面的步数枚举里，所以这里不做枚举校验，
-    只保证「参数步数」是一个正整数；参数非法时回落到默认 12 步。
+    枚举里已经有 4 步了（4 步权重可以直接选 4），但**下压仍然保留**：
+    选了 8/10/12… 又挂上 4 步权重时，按权重上限静默跑 4 步，不报错也不改界面值。
+    这里只保证「参数步数」是一个正整数；参数非法时回落到默认 12 步。
     """
 
     try:
@@ -2077,10 +2095,10 @@ def resolve_shot_config(
         audio_mode = global_audio
     config["audio_mode"] = audio_mode
     config["mute"] = audio_mode == AUDIO_MODE_MUTE
-    # 「使用原声」但这一镜根本没有可用参考音频：运行期会回退成生成声音。
+    # 「使用原声」/「对口型」但这一镜根本没有可用参考音频：运行期会回退成生成声音。
     # 这里先算出来，界面据此提前告警（不阻断），提示词也不会再空头写 audio reuse。
     config["source_audio_missing"] = bool(
-        audio_mode == AUDIO_MODE_SOURCE and not source_audio_available(shot)
+        audio_mode in AUDIO_SOURCE_MODES and not source_audio_available(shot)
     )
     # 分行提示词：拿到本镜时长后补齐（末行结束＝时长，相邻行首尾相接）。
     rows = _resolve_prompt_rows(shot.get("prompt_rows"), config["duration_seconds"])
@@ -2286,7 +2304,7 @@ def _apply_source_audio_retention(
     多写的「原样复用成片音轨」就是撒谎。
     """
 
-    if str(config.get("audio_mode") or "") != AUDIO_MODE_SOURCE:
+    if str(config.get("audio_mode") or "") not in AUDIO_SOURCE_MODES:
         return
     if str(mode or "Ref2VA") != "Ref2VA":
         return
@@ -2562,9 +2580,9 @@ def resolve_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:
             references["audios"] = []
             for item in references["videos"]:
                 item["include_audio"] = False
-        # 「使用原声」实际会在运行期选中的那一路 → 写进 config，并据此落成 fully_copy。
+        # 「使用原声」/「对口型」实际会在运行期选中的那一路 → 写进 config，并据此落成 fully_copy。
         # 预览与建图共用同一份 config.references，运行期因此不会选到另一条音轨。
-        if config["audio_mode"] == AUDIO_MODE_SOURCE and not config["mute"]:
+        if config["audio_mode"] in AUDIO_SOURCE_MODES and not config["mute"]:
             if mode == "Ref2VA":
                 info = resolve_source_audio(
                     references, (config.get("sound") or {}).get("source_audio")
@@ -2808,8 +2826,10 @@ __all__ = [
     "AUDIO_MODE_LABELS",
     "mode_label",
     "AUDIO_MODE_GENERATE",
+    "AUDIO_MODE_LIPSYNC",
     "AUDIO_MODE_MUTE",
     "AUDIO_MODE_SOURCE",
+    "AUDIO_SOURCE_MODES",
     "AUDIO_ROLES",
     "BRAND",
     "CONTEXT_FRAME_CHOICES",

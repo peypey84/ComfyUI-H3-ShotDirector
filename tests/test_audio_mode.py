@@ -75,9 +75,37 @@ def test_source_does_not_read_the_hidden_sound_fields():
     assert inputs["non_diegetic_music"] == ""
 
 
-def test_audio_mode_labels_cover_three_states():
+def test_audio_mode_labels_cover_every_state():
     assert set(st.AUDIO_MODE_LABELS) == set(st.AUDIO_MODES)
-    assert len(st.AUDIO_MODES) == 3
+    assert len(st.AUDIO_MODES) == 4
+
+
+def test_lipsync_is_a_source_like_mode():
+    """「对口型」与「使用原声」共用取轨规则，但不是同一档。"""
+
+    assert st.AUDIO_MODE_LIPSYNC in st.AUDIO_SOURCE_MODES
+    assert st.AUDIO_MODE_SOURCE in st.AUDIO_SOURCE_MODES
+    assert st.AUDIO_MODE_GENERATE not in st.AUDIO_SOURCE_MODES
+    assert st.AUDIO_MODE_MUTE not in st.AUDIO_SOURCE_MODES
+    state = _state(audio_mode=st.AUDIO_MODE_LIPSYNC)
+    config = st.resolve_shot_config(state, state["shots"][0])
+    assert config["audio_mode"] == st.AUDIO_MODE_LIPSYNC
+    assert config["mute"] is False
+
+
+def test_lipsync_does_not_read_the_hidden_sound_fields():
+    state = _state(audio_mode=st.AUDIO_MODE_LIPSYNC)
+    state["shots"][0]["sound"] = {"environment": "雨声", "music": "鼓点"}
+    config = st.resolve_shot_config(state, state["shots"][0])
+    inputs = prompt.build_director_inputs({"index": 1, "input_style": "natural"}, config)
+    assert inputs["overall_soundscape"] == ""
+    assert inputs["non_diegetic_music"] == ""
+
+
+def test_lipsync_without_source_audio_is_flagged_missing():
+    state = _state(audio_mode=st.AUDIO_MODE_LIPSYNC)
+    config = st.resolve_shot_config(state, state["shots"][0])
+    assert config["source_audio_missing"] is True
 
 
 # --------------------------------------------------------------------------- #

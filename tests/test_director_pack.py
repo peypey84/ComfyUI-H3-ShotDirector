@@ -911,3 +911,54 @@ def test_import_clears_prev_output_when_the_take_is_missing_locally():
     merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
     assert merged["shots"][0]["continuity"]["prev_output"] is None
     assert any("续镜基准" in item for item in report["skipped"]), report["skipped"]
+
+
+def _import_into_named_project(name: str) -> tuple[dict, dict]:
+    """把「短片」的包导入到一个**已经命名成别的名字**的项目里。"""
+
+    state = st.parse_control_desk_state(_state())
+    payload, export_report = pack.export_pack(state, "短片")
+    assert export_report["ok"], export_report
+    base = st.parse_control_desk_state(
+        {
+            "schema": st.CONTROL_DESK_SCHEMA,
+            "project": {"name": name},
+            "shots": [{"id": "shot-1", "title": "我的镜头", "prompt_text": "我自己写的"}],
+        }
+    )
+    merged, import_report = pack.import_pack(payload, state=base, overwrite_globals=True)
+    return merged, import_report
+
+
+def test_import_copies_materials_into_the_current_project():
+    """素材库按项目隔离：包里的素材必须复制进**当前项目**文件夹。
+
+    以前按包里的项目名落盘：文件写进了 input，却挂在另一个项目名下，
+    工作台的素材库里一条都看不到（看起来就像"没有复制到项目文件夹"）。
+    """
+
+    merged, report = _import_into_named_project("我的新片")
+    assert merged["project"]["name"] == "我的新片", "导入不该改掉当前项目名"
+    assert report["material_project"] == "我的新片"
+    assert report["material_project_adopted"] is False
+    assert "我的新片" in report["material_note"], "报告里没说清素材落到哪个项目"
+    filenames = [str(entry["filename"]) for entry in merged["materials"]["pool"]]
+    assert filenames, "导入后素材池是空的"
+    for relative in filenames:
+        assert relative.startswith("H3ShotDirector/我的新片/"), f"素材没落进当前项目：{relative}"
+        target = os.path.join(materials.input_root(), *relative.split("/"))
+        assert os.path.isfile(target), f"素材实体没写进磁盘：{target}"
+
+
+def test_import_into_unnamed_project_adopts_the_pack_name():
+    """空壳状态下导入：项目名跟包走，状态 / 目录 / 素材库指向同一个文件夹。"""
+
+    state = st.parse_control_desk_state(_state())
+    payload, export_report = pack.export_pack(state, "短片")
+    assert export_report["ok"], export_report
+    merged, report = pack.import_pack(payload, state=None, overwrite_globals=True)
+    assert merged["project"]["name"] == "短片", "空壳项目导入后应该采用包里的项目名"
+    assert report["material_project_adopted"] is True
+    assert "短片" in report["material_note"], "采用了包名却没在报告里说明"
+    for entry in merged["materials"]["pool"]:
+        assert str(entry["filename"]).startswith("H3ShotDirector/短片/")

@@ -187,3 +187,31 @@ def test_the_turbo_weights_are_split_by_family():
     assert ref[ref2va_file]["step_cap"] == 4, "ref2va Turbo 的步数上限认错了"
     assert fl2[fl2va_file]["step_cap"] == 8, "fl2va Turbo 的步数上限认错了"
     assert ref[fl2va_file]["family"] == "fl2va", "文件名里的家族认错了"
+
+
+def test_four_steps_is_selectable_but_still_clamped_by_lora_cap():
+    """4 步进了枚举，但「按权重上限静默下压」的行为必须保留。"""
+
+    import re
+    from pathlib import Path
+
+    assert 4 in st.STEPS, "4 步不在步数枚举里：4 步 Turbo 权重没法直接选 4"
+    assert tuple(sorted(st.STEPS)) == st.STEPS, "步数枚举没有按从小到大排"
+    # 前后端枚举必须同一份：后端加了 4、前端没加，界面照旧选不到。
+    source = (
+        Path(__file__).resolve().parent.parent
+        / "custom_nodes"
+        / "h3_shot_director"
+        / "web"
+        / "h3sd_common.js"
+    ).read_text(encoding="utf-8")
+    match = re.search(r"export const STEPS = \[([^\]]+)\]", source)
+    assert match, "前端 h3sd_common.js 里找不到 STEPS"
+    front = [int(item) for item in match.group(1).split(",") if item.strip()]
+    assert tuple(front) == tuple(st.STEPS), f"前后端步数枚举不一致：{front} != {st.STEPS}"
+
+    # 下压：挂了 4 步权重，选 12 也按 4 跑；不挂权重时原样返回。
+    four = "minimax_h3_ref2v_turbo_fusion_4step_v1.0_pruned_comfyui.safetensors"
+    assert st.effective_steps_for(12, four) == 4, "4 步权重的静默下压被改掉了"
+    assert st.effective_steps_for(4, four) == 4
+    assert st.effective_steps_for(12, "") == 12, "不挂权重时不该改步数"

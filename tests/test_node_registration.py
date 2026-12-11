@@ -82,16 +82,19 @@ def test_the_registered_list_contains_the_segment_context_nodes():
 def test_the_chain_reports_carry_the_stage():
     """链路阶段要出现在各节点的运行报告里。
 
-    计划里的阶段：排队 → 加载权重 → 条件构建 → 采样 → 解码 → 落盘/裁切。
+    计划里的阶段：排队 → 加载方案 → 条件构建 → 采样 → 解码 → 落盘/裁切。
     后端至少要能在报告里说清「这个节点干的是哪一段」，前端才有第二个信号源
     （它主要靠 ComfyUI 的节点事件反推阶段）。
+
+    2026-12-11：成片内核不再一次性加载权重，改成只出「分阶段加载方案」；
+    生成器把编码、采样、解码串完，报告阶段落在「已出片」。
     """
 
     nodes = (EXT_DIR / "nodes.py").read_text(encoding="utf-8-sig")
     five = (EXT_DIR / "h3_five_mode_nodes.py").read_text(encoding="utf-8-sig")
 
-    assert '"stage": "加载权重"' in five, "成片内核报告里要带 stage"
-    assert '"stage": "采样"' in five, "生成器报告里要带 stage"
+    assert '"stage": "加载方案"' in five, "成片内核报告里要带 stage"
+    assert '"stage": "已出片"' in five, "生成器报告里要带 stage"
     assert '"stage": "裁切"' in nodes, "裁切报告里要带 stage"
     # 导出节点没有报告输出，阶段走成片账本回传。
     assert 'stage="落盘"' in nodes, "落盘阶段要记进成片账本"

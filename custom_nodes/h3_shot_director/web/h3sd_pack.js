@@ -398,6 +398,12 @@ export async function showImportReport(report, conflicts = []) {
   const lines = [];
   lines.push(`新增分镜：${report.added_shots ?? 0}`);
   lines.push(`新增素材：${report.added_materials ?? 0}`);
+  // 素材落到哪个项目文件夹：包名和当前项目名不一致时要说清楚，
+  // 否则用户会以为「素材没复制进项目」。
+  const materialNote = String(report.material_note ?? "").trim();
+  if (materialNote) {
+    lines.push(`素材位置：${materialNote}`);
+  }
   lines.push(`全局设置：${report.globals_kept ? "保持不变" : "已按包里覆盖"}`);
   // 全局提示词单独一条：它不受「全局参数保持不变」约束，单独说清楚。
   const globalPrompt = report.global_prompt ?? {};

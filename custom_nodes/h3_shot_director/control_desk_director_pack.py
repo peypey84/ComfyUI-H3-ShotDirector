@@ -1415,7 +1415,32 @@ def _blank_report() -> dict[str, Any]:
         "global_prompt": {"applied": False, "source": "", "chars": 0, "note": ""},
         "format": "",
         "project": "",
+        # 素材实际复制进哪个项目文件夹（素材库按项目隔离，见 _import_target_project）。
+        "material_project": "",
+        "material_project_adopted": False,
+        # 给用户看的一句话：素材落到哪儿、为什么不是包里的那个项目名。
+        "material_note": "",
     }
+
+
+def _import_target_project(
+    base_state: Mapping[str, Any],
+    pack_project: str,
+) -> tuple[str, bool]:
+    """导入的素材该落进哪个项目文件夹，返回 ``(项目名, 是否采用了包名)``。
+
+    素材库只列**当前项目文件夹**里的素材，所以包里的参考素材必须复制进
+    「当前项目」——不是包里的项目名。以前按包名落盘：文件确实写进了 input，
+    但落在另一个项目名下，工作台的素材库里一条都看不到，看起来就像"没有复制"。
+
+    当前项目还没命名（空壳状态）时，才采用包里的项目名，并把项目名一起写上，
+    让状态、目录、素材库三处指向同一个文件夹。
+    """
+
+    current = str((base_state.get("project") or {}).get("name") or "").strip()
+    if current:
+        return current, False
+    return str(pack_project or "").strip(), True
 
 
 def _next_pool_id(pool: Sequence[Mapping[str, Any]]) -> str:
@@ -2235,6 +2260,17 @@ def _import_our_zip(
         groups.append(json.loads(archive.read(name).decode("utf-8")))
     groups.sort(key=lambda item: int(item.get("index") or 0))
 
+    # 素材落进**当前项目**文件夹；当前项目还没命名时才采用包名（见 _import_target_project）。
+    target_project, adopt_project = _import_target_project(base_state, project)
+    report["material_project"] = target_project
+    report["material_project_adopted"] = adopt_project
+    if target_project and adopt_project:
+        report["material_note"] = f"项目还没命名，已采用包里的项目名「{target_project}」"
+    elif target_project and target_project != project:
+        report["material_note"] = (
+            f"素材已复制进当前项目「{target_project}」（包里的项目名是「{project}」）"
+        )
+
     def reader(file_name: str) -> bytes | None:
         if not file_name or not _safe_zip_name(file_name):
             return None
@@ -2259,8 +2295,11 @@ def _import_our_zip(
         }
 
     state = _import_groups(
-        base_state, groups, reader, project, overwrite_globals, report, globals_patch=globals_patch
+        base_state, groups, reader, target_project, overwrite_globals, report, globals_patch=globals_patch
     )
+    if adopt_project and target_project:
+        # 空壳状态下导入：项目名跟着包走，素材才和项目挂在同一个文件夹里。
+        state["project"] = {**(state.get("project") or {}), "name": target_project}
 
     if globals_block and overwrite_globals:
         turbo = globals_block.get("turbo") if isinstance(globals_block.get("turbo"), Mapping) else {}
@@ -2322,6 +2361,16 @@ def _import_third_party_zip(
     report["format"] = THIRD_PARTY_FORMAT
     report["project"] = str((manifest.get("project") or {}).get("name") or "第三方导演包")
     project = report["project"]
+    # 与自产包同一条口径：素材落进**当前项目**文件夹（素材库按项目隔离）。
+    target_project, adopt_project = _import_target_project(base_state, project)
+    report["material_project"] = target_project
+    report["material_project_adopted"] = adopt_project
+    if target_project and adopt_project:
+        report["material_note"] = f"项目还没命名，已采用包里的项目名「{target_project}」"
+    elif target_project and target_project != project:
+        report["material_note"] = (
+            f"素材已复制进当前项目「{target_project}」（包里的项目名是「{project}」）"
+        )
 
     # ---- 公共层：公共提示词 + 公共参考素材 ----
     # 第三方导演台把「所有镜头共用」的那部分提示词放在 shared_params 里，
@@ -2335,7 +2384,7 @@ def _import_third_party_zip(
     shared_alias_map: dict[str, str] = {}
     for path in shared_files:
         data = archive.read(path)
-        filename = materials.import_bytes_into_input_dir(data, Path(path).name, project)
+        filename = materials.import_bytes_into_input_dir(data, Path(path).name, target_project)
         kind = _media_kind(path)
         number = int(shared_numbers.get(path) or 0)
         # 「全局_」前缀：公共图的编号接着各组自己的图往后走，名字必须区分开。
@@ -2407,17 +2456,20 @@ def _import_third_party_zip(
         except KeyError:
             return None
 
-    return _import_groups(
+    state = _import_groups(
         base_state,
         groups,
         reader,
-        project,
+        target_project,
         overwrite_globals,
         report,
         globals_patch=globals_patch,
         shared_entries=shared_entries,
         shared_prompt_text=shared_prompt,
     )
+    if adopt_project and target_project:
+        state["project"] = {**(state.get("project") or {}), "name": target_project}
+    return state
 
 
 def _import_timeline(

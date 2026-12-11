@@ -195,8 +195,13 @@ export const PRODUCT_META = {
     { value: "carries over from the previous shot", label: "从上一镜带过来 · carries over from the previous shot", zh: "从上一镜带过来" },
     { value: "remains audible across the transition", label: "转场期间持续可闻 · remains audible across the transition", zh: "转场期间持续可闻" },
   ],
-  audio_modes: ["generate", "source", "mute"],
-  audio_mode_labels: { generate: "生成声音", source: "使用原声", mute: "静音" },
+  audio_modes: ["generate", "source", "lipsync", "mute"],
+  audio_mode_labels: {
+    generate: "生成声音",
+    source: "使用原声",
+    lipsync: "对口型（原声驱动）",
+    mute: "静音",
+  },
   continuity_modes: ["独立分镜", "多参续镜", "首帧续镜", "尾帧续镜", "高级多参续镜"],
   context_frame_choices: [5, 22, 39, 56],
   context_modes: ["guide", "continue"],
@@ -450,12 +455,16 @@ export const USAGE_BUCKET_KINDS = {
 export const ASPECTS = ["16:9 横屏", "9:16 竖屏", "1:1 方形", "4:3 横屏", "3:4 竖屏"];
 /* 与后端 control_desk_state.RESOLUTIONS 保持一致。768p 是 H3 的原生画布。 */
 export const RESOLUTIONS = ["360p", "480p", "512p", "720p", "768p（原生分辨率）", "1080p"];
-export const STEPS = [8, 10, 12, 15, 20];
+/* 与后端 control_desk_state.STEPS 保持一致：4 是 4 步 Turbo 权重的档。
+   选了更大的步数又挂上 4 步权重时，运行期仍按权重上限静默下压（有意保留）。 */
+export const STEPS = [4, 8, 10, 12, 15, 20];
 export const SCHEDULERS = ["官方基准（推荐先测）", "多参考强化（推荐成片）", "稳定对照"];
 /**
  * 一镜结束后的卸载策略（与后端 control_desk_state.UNLOAD_BETWEEN_SHOTS 一致）。
- * - 每镜都卸载：每镜结束都卸载并清空显存（默认；本地跑片最稳）；
- * - 不卸载：保持旧行为，权重一直挂在显存里（只建议单镜 / 显存富余时）。
+ * 成片生成器已经按「编码 → 采样 → 解码」分阶段加载并卸载，语言核心与主模型
+ * 不会同时挂在显存里；这一项只管镜与镜之间要不要再兜底卸一次。
+ * - 每镜都卸载：镜间屏障 + 再卸一次（默认，最稳）；
+ * - 不卸载：只当顺序屏障，镜间不额外卸载（两镜仍然不会并发）。
  *
  * 「自动（模式家族变化时）」已取消（2026-12-03）：跨镜除了权重家族会变，
  * 成片解码与落盘同样吃显存，只在换家族时才卸载仍然会顶到上限。
@@ -617,20 +626,28 @@ export const DEFAULT_CONTEXT_REDRAW = 0.1;
 export const MIN_CONTEXT_REDRAW = 0;
 export const MAX_CONTEXT_REDRAW = 0.95;
 
-/* 声音三选项，与后端 control_desk_state.AUDIO_MODES 同名同值。 */
+/* 声音四选项，与后端 control_desk_state.AUDIO_MODES 同名同值。 */
 export const AUDIO_MODE_GENERATE = "generate";
 export const AUDIO_MODE_SOURCE = "source";
+export const AUDIO_MODE_LIPSYNC = "lipsync";
 export const AUDIO_MODE_MUTE = "mute";
-export const AUDIO_MODES = [AUDIO_MODE_GENERATE, AUDIO_MODE_SOURCE, AUDIO_MODE_MUTE];
+export const AUDIO_MODES = [
+  AUDIO_MODE_GENERATE,
+  AUDIO_MODE_SOURCE,
+  AUDIO_MODE_LIPSYNC,
+  AUDIO_MODE_MUTE,
+];
 export const AUDIO_MODE_LABELS = {
   generate: "生成声音",
   source: "使用原声",
+  lipsync: "对口型（原声驱动）",
   mute: "静音",
 };
 /** 全局声音模式下拉的选项。 */
 export const AUDIO_MODE_OPTIONS = [
   [AUDIO_MODE_GENERATE, "生成声音"],
   [AUDIO_MODE_SOURCE, "使用原声"],
+  [AUDIO_MODE_LIPSYNC, "对口型（原声驱动）"],
   [AUDIO_MODE_MUTE, "静音"],
 ];
 /** 逐镜声音模式下拉的选项：空串＝跟随全局。 */
@@ -638,8 +655,11 @@ export const SHOT_AUDIO_MODE_OPTIONS = [
   ["", "跟随全局"],
   [AUDIO_MODE_GENERATE, "生成声音"],
   [AUDIO_MODE_SOURCE, "使用原声"],
+  [AUDIO_MODE_LIPSYNC, "对口型（原声驱动）"],
   [AUDIO_MODE_MUTE, "静音"],
 ];
+/** 需要原声轨的两档：都要选「原声轨来自」，只是用不用它驱动画面不同。 */
+export const AUDIO_SOURCE_MODES = [AUDIO_MODE_SOURCE, AUDIO_MODE_LIPSYNC];
 
 /* 「创作方式」三档已从工作台移除（2026-11-28）：三档不是官方参数，工作台里
    「自然描述」与「时间轴分镜」产出逐字节相同，只有「高级直通」真正起作用——

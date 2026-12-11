@@ -274,6 +274,71 @@ def test_runtime_module_uses_the_shared_rule():
     assert "select_source_audio(requested, video_positions, audio_positions)" in source
     assert "source_audio_select" in source
 
+
+def test_sorted_audio_items_handles_pack_keys_ending_in_digits():
+    """参考包里的原声 key 是 ref_video_audio_1 这种，排序不能因为没有捕获组而崩。
+
+    运行期模块依赖 ComfyUI/torch，测试里整体导入不了；这里用 AST 把目标函数
+    从源码里抽出来真实执行。这样代码回退成 ``match.group(1)`` 时测试会抛 IndexError，
+    比文本断言可靠。
+    """
+
+    import ast
+    import re
+    from typing import Any, Mapping
+
+    source = (EXT_DIR / "h3_five_mode_nodes.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    fn = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_sorted_audio_items"
+    )
+    module = ast.Module(
+        body=[
+            ast.ImportFrom(
+                module="__future__", names=[ast.alias(name="annotations")], level=0
+            ),
+            ast.Import(names=[ast.alias(name="re")]),
+            fn,
+        ],
+        type_ignores=[],
+    )
+    ast.fix_missing_locations(module)
+
+    def load(body: list[ast.stmt]):
+        built = ast.Module(body=body, type_ignores=[])
+        ast.fix_missing_locations(built)
+        namespace: dict = {"Mapping": Mapping, "Any": Any, "re": re}
+        exec(compile(built, "<sorted_audio_items>", "exec"), namespace)
+        return namespace["_sorted_audio_items"]
+
+    sorter = load(module.body)
+
+    # 数字结尾的 key 按数字排（10 排在 2 后面，不是字符串序），且不丢值。
+    assert sorter(
+        {"ref_video_audio_2": "b", "ref_video_audio_10": "j", "ref_video_audio_1": "a"}
+    ) == [
+        ("ref_video_audio_1", "a"),
+        ("ref_video_audio_2", "b"),
+        ("ref_video_audio_10", "j"),
+    ]
+    # 无数字结尾和空输入也不能崩。
+    assert sorter({"ref_audios": "x"}) == [("ref_audios", "x")]
+    assert sorter(None) == []
+
+    # 反证：把 group(0) 换回旧写法 group(1) 必须真的抛错，
+    # 否则这条测试只是走过场，挡不住回退。
+    broken = ast.parse(ast.unparse(fn).replace("group(0)", "group(1)")).body[0]
+    assert isinstance(broken, ast.FunctionDef)
+    try:
+        load([module.body[0], module.body[1], broken])({"ref_video_audio_1": "a"})
+    except IndexError as error:
+        assert "no such group" in str(error)
+    else:
+        raise AssertionError("测试无效：改回 group(1) 后竟然没有报错")
+
+
 # --------------------------------------------------------------------------- #
 # 6. 第 42 节：两种模式共用「参考来源」，一个成片只能有一路音轨
 # --------------------------------------------------------------------------- #

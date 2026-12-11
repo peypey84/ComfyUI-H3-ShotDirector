@@ -20,7 +20,7 @@ import re
 from typing import Any, Mapping
 
 from .control_desk_dialogue import dialogue_context, enrich_dialogue, speaker_table
-from .control_desk_state import AUDIO_MODE_SOURCE, resolve_control_desk_plan
+from .control_desk_state import AUDIO_MODE_SOURCE, AUDIO_SOURCE_MODES, resolve_control_desk_plan
 from .h3_five_mode_core import build_balanced_chinese_prompt
 from .h3_reference_pack import build_reference_pack
 
@@ -74,17 +74,17 @@ def build_director_inputs(
     muted = bool(config.get("mute"))
     audio_mode = str(config.get("audio_mode") or "")
     source_token = str(config.get("source_audio_token") or "")
-    # 三种声音模式对这两段的语义完全不同（界面也按同一张表显隐）：
+    # 声音模式对这两段的语义完全不同（界面也按同一张表显隐）：
     #
     # * 生成声音：两段就是用户填的内容；
-    # * 使用原声：成片音轨被整条替换，用户填的「雨声/鼓点」写了也没用 ——
+    # * 使用原声 / 对口型：成片音轨被整条替换，用户填的「雨声/鼓点」写了也没用 ——
     #   官方 ref 指南 §6 要求在这两段陈述与参考音频的复制关系，所以由系统按
     #   实际选中的 <Audio N> 写复制关系句，**不读**那两个被隐藏的输入框；
     # * 静音：两段都是 N/A。
     if muted:
         soundscape = "N/A"
         music = "N/A"
-    elif audio_mode == "source" and str(entry.get("mode") or "Ref2VA") == "Ref2VA" and source_token:
+    elif audio_mode in AUDIO_SOURCE_MODES and str(entry.get("mode") or "Ref2VA") == "Ref2VA" and source_token:
         soundscape = (
             f"The complete soundtrack of {source_token} is reused as the final audio track, "
             "including its ambience and physical action sounds."
@@ -93,7 +93,7 @@ def build_director_inputs(
             f"No separate audience-only score is added; any music already present in "
             f"{source_token} is reused as is."
         )
-    elif audio_mode == "source":
+    elif audio_mode in AUDIO_SOURCE_MODES:
         # 基础模式没有参考音频 / 本镜取不到原声：运行期会回退成生成声音，
         # 这里交空串给内核默认句，绝不把被隐藏的 environment / music 写进去。
         soundscape = ""
@@ -398,19 +398,19 @@ def preview_shot_prompt(state: Mapping[str, Any], shot_id: Any) -> dict[str, Any
     problem = str(config.get("source_audio_problem") or "")
     if problem == "base_mode":
         warnings.append(
-            "「使用原声」只在多参模式有效：基础模式没有参考素材，运行期会回退成"
+            "「使用原声 / 对口型」只在多参模式有效：基础模式没有参考素材，运行期会回退成"
             "「生成声音」，提示词按生成声音的默认声景/N/A 输出。"
         )
     elif problem == "none":
         warnings.append(
-            "本镜选了「使用原声」，但没有任何可用的参考音频（参考视频没勾「同时参考原声」，"
+            "本镜选了「使用原声 / 对口型」，但没有任何可用的参考音频（参考视频没勾「同时参考原声」，"
             "也没有启用的参考声音）；生成时会回退成「生成声音」，提示词按生成声音的默认写法输出"
             "（不读已隐藏的声景/配乐）。"
         )
     elif problem == "selected_missing":
         requested = str(config.get("source_audio_requested") or "")
         token = str(config.get("source_audio_token") or "")
-        if str(config.get("audio_mode") or "") == AUDIO_MODE_SOURCE:
+        if str(config.get("audio_mode") or "") in AUDIO_SOURCE_MODES:
             warnings.append(
                 f"指定的原声轨「{requested}」不可用（对应素材未启用或不存在），"
                 f"运行期会改用 {token}；提示词已按 {token} 书写。"

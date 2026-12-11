@@ -748,16 +748,18 @@ def build_control_desk_graph(
         barrier = None
         # 下一镜要不要先卸载上一镜的权重？换家族（FL2VA ↔ Ref2VA）时必须卸，
         # 否则两份大权重同时挂在显存里，12GB 的机器会 OOM。
+        # 注意：不论选「卸载」还是「不卸载」，这个节点都要留下——
+        # 它同时是「两镜不并发」的顺序屏障，删掉会让两镜同时抢显存。
         if position + 1 < len(entries):
             next_key = _shot_weight_key(entries[position + 1])
-            if _should_unload(unload_policy, current_key, next_key):
-                previous = built[int(entry["index"])]
-                unload = graph.node(
-                    "H3SD_UnloadModels",
-                    f"shot{entry['index']}_unload",
-                    video=previous["exporter"].out(0),
-                )
-                barrier = unload.out(0)
+            previous = built[int(entry["index"])]
+            unload = graph.node(
+                "H3SD_UnloadModels",
+                f"shot{entry['index']}_unload",
+                video=previous["exporter"].out(0),
+                unload=_should_unload(unload_policy, current_key, next_key),
+            )
+            barrier = unload.out(0)
 
     output_entry = built[int(plan["output_index"])]
     return graph.finalize(), (

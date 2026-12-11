@@ -11,9 +11,11 @@ import {
   ACCELERATIONS,
   ASPECTS,
   AUDIO_MODE_GENERATE,
+  AUDIO_MODE_LIPSYNC,
   AUDIO_MODE_MUTE,
   AUDIO_MODE_OPTIONS,
   AUDIO_MODE_SOURCE,
+  AUDIO_SOURCE_MODES,
   AUDIO_ROLES,
   CHUNK_SIZE,
   CONTINUITY_MODES,
@@ -174,7 +176,7 @@ const STYLE_ID = "h3sd-shot-desk-style";
  */
 const REF_HINTS = {
   aspectRatio: "宽高比（同官方 ResolutionSelector）；选「自定义」可直接设宽高",
-  audioMode: "声音：生成模型音频、沿用原声（r2v 需挂参考音频），或静音",
+  audioMode: "声音：生成模型音频、沿用原声、对口型（把原声编码进采样驱动口型，r2v 需挂参考音频），或静音",
   refImageSize: "本组参考图缩放。match：按成片画布面积缩小。中间三档：先缩到该最长边再走官流 max（不跟成片走）。max：官流短边 2048。默认 match，越小越快。",
   shotDuration: "本镜时长（秒）；官方按 MiniMax 的 17k+5 帧网格对齐 @ fps。",
   continuityMode: "引导：上一段 AV 作为官方 Guide 硬锁（默认，长链会慢劣化）。引导+重绘：上一段当运动初值，按幅度重画接缝（不是再叠一层官方 Guide）。同镜头、同画布、上下文 22 帧；换镜请关「引用上段」。",
@@ -1291,7 +1293,7 @@ function openWorkbench(node, state, refreshEntry) {
   const isShotMuted = (current) => {
     const override = current?.production?.audio_mode;
     if (override === AUDIO_MODE_MUTE) return true;
-    if (override === AUDIO_MODE_GENERATE || override === AUDIO_MODE_SOURCE) return false;
+    if (override === AUDIO_MODE_GENERATE || AUDIO_SOURCE_MODES.includes(String(override))) return false;
     return state.globals?.audio_mode === AUDIO_MODE_MUTE;
   };
 
@@ -3095,7 +3097,7 @@ function openWorkbench(node, state, refreshEntry) {
         if (!picked) return;
         const ownMode = current.production?.audio_mode ?? null;
         const effectiveMode = String(ownMode ?? state.globals?.audio_mode ?? AUDIO_MODE_GENERATE);
-        if (effectiveMode !== AUDIO_MODE_SOURCE) return;
+        if (!AUDIO_SOURCE_MODES.includes(String(effectiveMode))) return;
         const target = sourceAudioTarget(state, current);
         if (!target?.token || target.token !== picked.token) return;
         notice.append(
@@ -3479,6 +3481,14 @@ function openWorkbench(node, state, refreshEntry) {
           "改设置：右栏「分镜参数 → 声音模式」；全局那一档在「全局设定 → 全局声音模式」。",
       ),
     );
+    if (String(effectiveMode) === AUDIO_MODE_LIPSYNC) {
+      modeNote.append(
+        document.createTextNode(
+          " 对口型＝这条原声会被编码进采样、音频那一路锁死不动，画面只能跟着它做口型：" +
+            "字速与句末都是原唱的，模型改不了。机位越稳、人物动作越小，对得越准。",
+        ),
+      );
+    }
 
     // A 段里依赖素材的那部分（原声轨下拉 / 告警）单独放进一个容器：
     // display:contents 让它不产生额外盒子，子项仍落在 soundGrid 的两列里，
@@ -3487,7 +3497,7 @@ function openWorkbench(node, state, refreshEntry) {
     const renderSourceAudioPart = () => {
       sourceAudioBox.replaceChildren();
       if (muted) return;
-      const isSource = effectiveMode === AUDIO_MODE_SOURCE;
+      const isSource = AUDIO_SOURCE_MODES.includes(String(effectiveMode));
       const candidates = sourceAudioCandidates(state, current);
       // 使用原声：带「视频原声优先」的自动回退；生成声音：只认用户显式指定的那一路。
       const target = isSource ? sourceAudioTarget(state, current) : sourceAudioSelection(state, current);
@@ -3612,8 +3622,8 @@ function openWorkbench(node, state, refreshEntry) {
         (slot) => slot?.enabled && String(slot?.pool_id ?? "").trim(),
       );
       const markerValues = Array.isArray(current.sound.audio_markers) ? current.sound.audio_markers : [];
-      const isSource = effectiveMode === AUDIO_MODE_SOURCE;
-      // 「使用原声」时，运行期实际会选中的那一路锁 fully_copy（含自动回退选中的）。
+      const isSource = AUDIO_SOURCE_MODES.includes(String(effectiveMode));
+      // 「使用原声」/「对口型」时，运行期实际会选中的那一路锁 fully_copy（含自动回退选中的）。
       // 「生成声音」时，用户指定的那一路是「本镜主参考」——只借音色/氛围，不是成片音轨。
       const target = isSource ? sourceAudioTarget(state, current) : sourceAudioSelection(state, current);
       // 生成声音模式下复用两档运行期做不到（成片音轨是模型生成的）→ 下拉里置灰不可选。
@@ -3707,7 +3717,7 @@ function openWorkbench(node, state, refreshEntry) {
           "静音镜头不出音轨，整体声景与非叙事配乐会写成 N/A；参考声音也不参与生成。",
         ),
       );
-    } else if (effectiveMode === AUDIO_MODE_SOURCE) {
+    } else if (AUDIO_SOURCE_MODES.includes(String(effectiveMode))) {
       soundGrid.append(modeNote, sourceAudioBox, audioMarksField);
     } else {
       soundGrid.append(modeNote, sourceAudioBox, environmentField, musicField, audioMarksField);
@@ -4653,7 +4663,7 @@ function openWorkbench(node, state, refreshEntry) {
       }, () => continuityConflicts(state).some((item) => item.root === "global")),
       // 全局声音模式：所有镜头默认用这一档，逐镜可以在「分镜参数」里改。
       field("全局声音模式", globalAudioControl(), {
-        hint: hintText(REF_HINTS.audioMode, "所有镜头默认的声音模式：生成声音 / 使用原声 / 静音。"),
+        hint: hintText(REF_HINTS.audioMode, "所有镜头默认的声音模式：生成声音 / 使用原声 / 对口型 / 静音。"),
       }),
       field("全局视频时长（秒）", durationInput(state.globals.duration_seconds, (value) => { state.globals.duration_seconds = value; save(); renderTrack(); renderEditor(); }), {
         hint: hintText(REF_HINTS.shotDuration, "所有镜头默认的成片时长（2–15 秒）。逐镜可以在「分镜参数」里单独改。"),
@@ -4758,7 +4768,7 @@ function openWorkbench(node, state, refreshEntry) {
       state.globals.unload_between_shots = value;
       save();
     }), {
-      hint: "每镜都卸载＝最稳（默认）：权重、成片解码与落盘都占显存，跨镜不释放就会顶到上限；不卸载＝权重常驻显存，只建议单镜或显存富余时用。",
+      hint: "生成器已按「编码 → 采样 → 解码」分阶段加载卸载，语言核心与主模型不会同时占显存。每镜都卸载＝镜间再兜底卸一次（默认，最稳）；不卸载＝镜间只当顺序屏障，两镜仍然不会并发。",
     }));
 
     // 七个下拉：候选全部来自磁盘目录实扫。

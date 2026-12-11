@@ -30,9 +30,15 @@ except ImportError:
     # Ref2VA itself still works on the first H3-enabled ComfyUI builds.  Only
     # the newer exact "references + anchored frame" combination is gated.
     MiniMaxH3AddGuide = None
+try:
+    from comfy_extras.nodes_lt import LTXVConcatAVLatent
+except ImportError:
+    # 对口型要用它把原声潜空间拼进联合底片；没有它就退回「使用原声」的行为。
+    LTXVConcatAVLatent = None
 from comfy_extras.nodes_video import CreateVideo, GetVideoComponents, LoadVideo
 
 from .brand import BRAND, CATEGORY_ROOT, NODE_PREFIX
+from .control_desk_memory import unload_all_models
 from .core import (
     ASPECT_RATIOS,
     CAMERA_MOVEMENT_CHOICES,
@@ -101,25 +107,43 @@ _MIN_REFERENCE_SECONDS = 2.0
 _MAX_REFERENCE_SECONDS = 15.0
 _MAX_REFERENCE_TOTAL_SECONDS = 15.0
 _MAX_REFERENCE_FILES = 12
-#: 声音三态：生成声音 / 使用原声 / 静音（取代原来的静音布尔）。
+#: 声音四态：生成声音 / 使用原声 / 对口型 / 静音（取代原来的静音布尔）。
+#:
+#: ``lipsync`` 与 ``source`` 的区别：两者都拿参考音频当成品音轨，但 ``source``
+#: 是采样完再换轨（画面按模型自己的节奏唱，口型对不上），``lipsync`` 把原声
+#: 编码成音频潜空间、用零噪声掩膜钉进联合底片，采样时音频那一路不更新，
+#: 画面只能跟着这条原声做口型。
 AUDIO_MODE_GENERATE = "generate"
 AUDIO_MODE_SOURCE = "source"
+AUDIO_MODE_LIPSYNC = "lipsync"
 AUDIO_MODE_MUTE = "mute"
-AUDIO_MODE_CHOICES = (AUDIO_MODE_GENERATE, AUDIO_MODE_SOURCE, AUDIO_MODE_MUTE)
+AUDIO_MODE_CHOICES = (
+    AUDIO_MODE_GENERATE,
+    AUDIO_MODE_SOURCE,
+    AUDIO_MODE_LIPSYNC,
+    AUDIO_MODE_MUTE,
+)
 _AUDIO_MODE_LABELS = {
     AUDIO_MODE_GENERATE: "生成声音",
     AUDIO_MODE_SOURCE: "使用原声",
+    AUDIO_MODE_LIPSYNC: "对口型（原声驱动）",
     AUDIO_MODE_MUTE: "静音",
 }
 #: 中文文案 → 内部值：接口直接传中文时也能识别。
 _AUDIO_MODE_ALIASES = {
     "生成声音": AUDIO_MODE_GENERATE,
     "使用原声": AUDIO_MODE_SOURCE,
+    "对口型": AUDIO_MODE_LIPSYNC,
+    "对口型（原声驱动）": AUDIO_MODE_LIPSYNC,
+    "对口型(原声驱动)": AUDIO_MODE_LIPSYNC,
     "静音": AUDIO_MODE_MUTE,
     AUDIO_MODE_GENERATE: AUDIO_MODE_GENERATE,
     AUDIO_MODE_SOURCE: AUDIO_MODE_SOURCE,
+    AUDIO_MODE_LIPSYNC: AUDIO_MODE_LIPSYNC,
     AUDIO_MODE_MUTE: AUDIO_MODE_MUTE,
 }
+#: 需要原声轨的两档：取轨规则完全一样，只是用不用它驱动画面不同。
+SOURCE_LIKE_MODES = frozenset({AUDIO_MODE_SOURCE, AUDIO_MODE_LIPSYNC})
 #: 取不到原声时的统一提示（运行报告与底栏都用这一句）。
 SOURCE_AUDIO_FALLBACK_REASON = "没有可用原声，已回退为生成声音"
 _PUBLIC_MODE_TO_CODE = {
@@ -325,19 +349,19 @@ def _dedupe_alias(alias: str, used: set[str]) -> str:
 
 
 def _normalize_audio_mode(audio_mode: Any, mute: Any = False) -> str:
-    """把 ``audio_mode`` 与旧的 ``mute`` 布尔归一化成三态。
+    """把 ``audio_mode`` 与旧的 ``mute`` 布尔归一化成四态。
 
     老工作流里只有静音布尔，节点收到的是 ``audio_mode`` 的默认值
     ``generate``；因此归一化规则是：
 
-    1. 显式的 ``source`` / ``mute`` 优先（新的三态选择说了算）；
+    1. 显式的 ``source`` / ``lipsync`` / ``mute`` 优先（新的四态选择说了算）；
     2. 其余情况看旧布尔：``mute=True`` → ``mute``（老工作流照旧静音）；
     3. 都不是 → ``generate``。
     """
 
     raw = str(audio_mode or "").strip().lower()
     mode = _AUDIO_MODE_ALIASES.get(raw, "")
-    if mode in {AUDIO_MODE_SOURCE, AUDIO_MODE_MUTE}:
+    if mode in {AUDIO_MODE_SOURCE, AUDIO_MODE_LIPSYNC, AUDIO_MODE_MUTE}:
         return mode
     if bool(mute):
         return AUDIO_MODE_MUTE
@@ -349,7 +373,7 @@ def _sorted_audio_items(audios: Mapping[str, Any] | None) -> list[tuple[str, Any
 
     def sort_key(item: tuple[str, Any]) -> tuple[int, str]:
         match = re.search(r"[0-9]+$", str(item[0]))
-        return (int(match.group(1)) if match else 0, str(item[0]))
+        return (int(match.group(0)) if match else 0, str(item[0]))
 
     return sorted(
         ((str(key), value) for key, value in dict(audios or {}).items()),
@@ -1654,7 +1678,7 @@ class H3SDH3FiveModeRenderStrategy(io.ComfyNode):
 
 
 class H3SDH3RuntimeCore(io.ComfyNode):
-    """Cache the expensive model stack independently from prompt editing."""
+    """Build the staged loading recipe for one shot (no model is loaded here)."""
 
     @classmethod
     def define_schema(cls):
@@ -1663,8 +1687,9 @@ class H3SDH3RuntimeCore(io.ComfyNode):
             display_name=_display("H3RuntimeCore", "H3成片内核"),
             category=CATEGORY,
             description=(
-                "自动加载本模式需要的生成、语言、画面和声音核心并应用兼容加速。"
-                "它与提示词分开缓存，修改镜头内容不会要求重新搭建底层节点。"
+                "只输出本镜的加载方案：模式、步数、采样器、Turbo 权重与声音来源。"
+                "真正的加载由成片生成器按「编码 → 采样 → 解码」分阶段执行，"
+                "每段用完立刻卸载，语言核心与主模型不会同时挂在显存里。"
             ),
             inputs=[
                 io.String.Input(
@@ -1743,6 +1768,7 @@ class H3SDH3RuntimeCore(io.ComfyNode):
                     tooltip=(
                         "generate＝生成声音（模型解码音轨）；"
                         "source＝使用原声（跳过模型音频解码，音轨取参考视频原声或独立参考音频）；"
+                        "lipsync＝对口型（把原声编码成音频潜空间钉进采样，画面跟着原声做口型，音轨仍是原声）；"
                         "mute＝静音（不加载声音核心、导出无音轨 mp4）。"
                     ),
                 ),
@@ -1847,61 +1873,34 @@ class H3SDH3RuntimeCore(io.ComfyNode):
             sampler_name = profile_spec["sampler"]
             scheduler_name = profile_spec["scheduler"]
         picked_main = str(main_model or "").strip()
-        if selected_mode == "Ref2VA":
-            model_result = H3SDH3GpuOptimizedModelLoader.execute(gpu_profile, picked_main)
-        else:
-            model_result = H3SDH3Fl2vaGpuOptimizedModelLoader.execute(gpu_profile, picked_main)
-        model = model_result[0]
         active_lora = manual_lora or str(profile_spec["lora"] or "")
+        # Turbo 权重在这里就解析成真实文件名：缺文件会立刻报错，
+        # 不必等到编码阶段把语言核心都加载完才失败。
+        resolved_lora = _resolve_named_lora(active_lora) if active_lora else ""
         turbo_report: dict[str, Any] = {
             "profile": selected_profile,
             "label": profile_spec["label"] if not manual_lora else f"手动 Turbo 权重（{manual_lora}）",
             "enabled": bool(active_lora),
+            "lora_name": resolved_lora,
+            "canonical_lora_name": active_lora,
+            "lora_strength": 1.0,
+            "lora_family": lora_family or _turbo_family(active_lora),
+            # LoRA 挂载点：主模型加载之后、SageAttention 之前。
+            "lora_attached_to": _runtime_family(selected_mode),
+            "steps": effective_steps,
+            "sampler": sampler_name,
+            "scheduler": scheduler_name,
+            "step_cap": lora_cap,
+            "shift_video": 12.0,
+            "shift_audio": 3.0,
         }
-        if active_lora:
-            resolved_lora = _resolve_named_lora(active_lora)
-            lora_started = time.perf_counter()
-            model = comfy_nodes.LoraLoaderModelOnly().load_lora_model_only(
-                model,
-                resolved_lora,
-                1.0,
-            )[0]
-            model = MiniMaxH3SigmaShift.execute(
-                model=model,
-                shift_video=12.0,
-                shift_audio=3.0,
-            )[0]
-            turbo_report.update(
-                {
-                    "lora_name": resolved_lora,
-                    "canonical_lora_name": active_lora,
-                    "lora_strength": 1.0,
-                    "lora_family": lora_family or _turbo_family(active_lora),
-                    # LoRA 挂载点：主模型加载之后、SageAttention 与各核心加载之前。
-                    "lora_attached_to": _runtime_family(selected_mode),
-                    "steps": effective_steps,
-                    "sampler": sampler_name,
-                    "scheduler": scheduler_name,
-                    "step_cap": lora_cap,
-                    "shift_video": 12.0,
-                    "shift_audio": 3.0,
-                    "patch_seconds": round(time.perf_counter() - lora_started, 3),
-                }
-            )
-        accelerated = H3SDH3SageAttentionAccelerator.execute(model, acceleration)
-        language_started = time.perf_counter()
-        language = H3SDLanguageCoreLoader.execute(str(language_core or ""))[0]
-        language_seconds = time.perf_counter() - language_started
-        vision_started = time.perf_counter()
-        vision = H3SDVisionCoreLoader.execute(str(vision_core or ""))[0]
-        vision_seconds = time.perf_counter() - vision_started
-        # 声音三态：generate（生成声音）/ source（使用原声）/ mute（静音）。
+        # 声音四态：generate（生成声音）/ source（使用原声）/ lipsync（对口型）/ mute（静音）。
         requested_audio_mode = _normalize_audio_mode(audio_mode, mute)
         effective_audio_mode = requested_audio_mode
         audio_fallback_reason = ""
         source_info: dict[str, Any] = {}
         source_track = source_audio
-        if requested_audio_mode == AUDIO_MODE_SOURCE:
+        if requested_audio_mode in SOURCE_LIKE_MODES:
             if source_track is None and reference_pack:
                 source_track, source_info = _select_source_audio(
                     reference_pack, selection=source_audio_select
@@ -1922,31 +1921,32 @@ class H3SDH3RuntimeCore(io.ComfyNode):
                 )
                 audio_fallback_reason = SOURCE_AUDIO_FALLBACK_REASON + detail
         muted = effective_audio_mode == AUDIO_MODE_MUTE
-        if muted or effective_audio_mode == AUDIO_MODE_SOURCE:
-            # 静音与使用原声都不解码模型音轨：静音直接丢弃，
-            # 使用原声的音轨由参考素材提供，因此不加载声音核心。
-            audio = None
-            audio_seconds = 0.0
-        else:
-            audio_started = time.perf_counter()
-            audio = H3SDAudioCoreLoader.execute(str(audio_core or ""))[0]
-            audio_seconds = time.perf_counter() - audio_started
-        try:
-            engine_report = json.loads(model_result[1])
-        except Exception:
-            engine_report = {"raw": str(model_result[1])}
-        try:
-            acceleration_report = json.loads(accelerated[1])
-        except Exception:
-            acceleration_report = {"raw": str(accelerated[1])}
+        # 静音与使用原声都不解码模型音轨：静音直接丢弃，
+        # 使用原声的音轨由参考素材提供，因此这一阶段不加载声音核心。
+        # 对口型相反：声音核心必须留着——它既要把原声编码成音频潜空间
+        # （编码段），也要在解码段把成片音轨还原出来。
+        audio_core_name = (
+            None
+            if muted or effective_audio_mode == AUDIO_MODE_SOURCE
+            else str(audio_core or "")
+        )
         pack = {
             "schema": "h3sd-h3/runtime-pack-v1.0",
             "mode": selected_mode,
             "model_family": _runtime_family(selected_mode),
-            "model": accelerated[0],
-            "clip": language,
-            "vision_vae": vision,
-            "audio_vae": audio,
+            # 分阶段加载：这个包不再持有任何模型对象，只带「加载配方」。
+            # 生成器按 编码 → 采样 → 解码 三段各自加载、各自卸载，
+            # 避免语言核心与主模型同时挂在显存里。
+            "staged_loading": True,
+            "spec": {
+                "gpu_profile": str(gpu_profile),
+                "main_model": picked_main,
+                "language_core": str(language_core or ""),
+                "vision_core": str(vision_core or ""),
+                "audio_core": audio_core_name,
+                "resolved_lora": resolved_lora,
+                "acceleration": str(acceleration),
+            },
             "inference_profile": selected_profile,
             "effective_steps": effective_steps,
             "sampler_name": sampler_name,
@@ -1956,30 +1956,34 @@ class H3SDH3RuntimeCore(io.ComfyNode):
             "requested_audio_mode": requested_audio_mode,
             "source_audio": source_track,
             "source_audio_info": source_info,
-            "diagnostics": {
-                "engine": engine_report,
-                "acceleration": acceleration_report,
-                "inference_profile": turbo_report,
-            },
+            "diagnostics": {"inference_profile": turbo_report},
         }
         total_seconds = time.perf_counter() - runtime_started
         report = json.dumps(
             {
                 "brand": BRAND,
-                "schema": "h3sd-h3/runtime-report-v1.1",
+                "schema": "h3sd-h3/runtime-report-v1.2",
                 "mode": selected_mode,
                 "model_family": pack["model_family"],
                 "inference_profile": selected_profile,
-                "status": "H3SD成片内核已就绪",
-                # 链路阶段：前端据此显示「正在加载权重」这类真实阶段名。
-                "stage": "加载权重",
+                "status": "H3SD成片内核方案已就绪（分阶段加载）",
+                # 链路阶段：前端据此显示「正在加载」这类真实阶段名。
+                "stage": "加载方案",
+                "loading_order": [
+                    "语言核心 + 画面VAE（多参再加声音VAE）→ 编码 / 段间引导",
+                    "卸载全部核心",
+                    "主模型 + Turbo 权重 + 加速 → 采样",
+                    "卸载主模型",
+                    "画面VAE + 声音VAE → 解码",
+                    "卸载 VAE",
+                ],
                 "acceleration": str(acceleration),
                 "muted": muted,
                 "audio_mode": effective_audio_mode,
                 "requested_audio_mode": requested_audio_mode,
                 "audio_mode_label": _AUDIO_MODE_LABELS.get(effective_audio_mode, effective_audio_mode),
                 "audio_fallback_reason": audio_fallback_reason,
-                "audio_vae_skipped": muted or effective_audio_mode == AUDIO_MODE_SOURCE,
+                "audio_vae_skipped": audio_core_name is None,
                 "source_audio": {
                     "available": source_track is not None,
                     "kind": str(source_info.get("kind") or ""),
@@ -1992,18 +1996,11 @@ class H3SDH3RuntimeCore(io.ComfyNode):
                     "main": picked_main,
                     "language": str(language_core or ""),
                     "vision": str(vision_core or ""),
-                    "audio": None if audio is None else str(audio_core or ""),
+                    "audio": audio_core_name,
                 },
-                "cache_policy": "同模型家族跨镜头热复用；提示词变化不重建成片内核",
-                "engine": engine_report,
-                "acceleration_report": acceleration_report,
+                "cache_policy": "分阶段加载：编码 → 采样 → 解码，阶段之间卸载显存",
                 "turbo_report": turbo_report,
-                "component_load_seconds": {
-                    "language": round(language_seconds, 3),
-                    "vision_vae": round(vision_seconds, 3),
-                    "audio_vae": round(audio_seconds, 3),
-                    "total_runtime": round(total_seconds, 3),
-                },
+                "spec_seconds": round(total_seconds, 3),
             },
             ensure_ascii=False,
             indent=2,
@@ -2093,12 +2090,279 @@ def _balanced_generator_schema(node_id: str, display: str, extra_inputs: list[An
 def _ensure_runtime(runtime: Mapping[str, Any], mode: str) -> None:
     if not isinstance(runtime, dict) or runtime.get("schema") != "h3sd-h3/runtime-pack-v1.0":
         raise ValueError("请连接H3SD_H3成片内核")
+    if not isinstance(runtime.get("spec"), Mapping):
+        raise ValueError("成片内核版本过旧：请删掉它重新添加，再连一次")
     actual_family = runtime.get("model_family") or _runtime_family(str(runtime.get("mode")))
     required_family = _runtime_family(mode)
     if actual_family != required_family:
         raise ValueError(
             f"成片内核当前模型家族是{actual_family}，{mode}需要{required_family}模型家族"
         )
+
+
+def _stage_load_conditioning(
+    runtime: Mapping[str, Any],
+    *,
+    need_audio: bool = False,
+) -> tuple[Any, Any, Any, dict[str, float]]:
+    """编码阶段要的核心：语言核心 + 画面 VAE（需要时再加声音 VAE）。
+
+    声音 VAE 只有两种编码场景用得到：多参参考音轨、段间引导的上下文音轨；
+    其他模式留到解码段再加载，少一次无谓的加载/卸载。
+    """
+
+    spec = dict(runtime.get("spec") or {})
+    timings: dict[str, float] = {}
+    started = time.perf_counter()
+    clip = H3SDLanguageCoreLoader.execute(str(spec.get("language_core") or ""))[0]
+    timings["language"] = round(time.perf_counter() - started, 3)
+    started = time.perf_counter()
+    vision = H3SDVisionCoreLoader.execute(str(spec.get("vision_core") or ""))[0]
+    timings["vision_vae"] = round(time.perf_counter() - started, 3)
+    audio = None
+    # 注意：None＝这一镜不需要声音核心（静音/原声）；空字符串＝留空按内置默认。
+    if need_audio and spec.get("audio_core") is not None:
+        started = time.perf_counter()
+        audio = H3SDAudioCoreLoader.execute(str(spec.get("audio_core") or ""))[0]
+        timings["audio_vae"] = round(time.perf_counter() - started, 3)
+    return clip, vision, audio, timings
+
+
+def _stage_load_vision(runtime: Mapping[str, Any]) -> tuple[Any, float]:
+    spec = dict(runtime.get("spec") or {})
+    started = time.perf_counter()
+    vision = H3SDVisionCoreLoader.execute(str(spec.get("vision_core") or ""))[0]
+    return vision, round(time.perf_counter() - started, 3)
+
+
+def _stage_load_audio(runtime: Mapping[str, Any]) -> tuple[Any, float]:
+    spec = dict(runtime.get("spec") or {})
+    # None＝这一镜不解码模型音轨；空字符串＝留空按内置默认声音核心。
+    if spec.get("audio_core") is None:
+        return None, 0.0
+    started = time.perf_counter()
+    audio = H3SDAudioCoreLoader.execute(str(spec.get("audio_core") or ""))[0]
+    return audio, round(time.perf_counter() - started, 3)
+
+
+def _stage_load_main(
+    runtime: Mapping[str, Any],
+) -> tuple[Any, dict[str, Any], dict[str, float]]:
+    """采样阶段才加载主模型（连带 Turbo 权重与加速）。"""
+
+    spec = dict(runtime.get("spec") or {})
+    gpu_profile = str(spec.get("gpu_profile") or "")
+    picked_main = str(spec.get("main_model") or "")
+    started = time.perf_counter()
+    if str(runtime.get("mode") or "") == "Ref2VA":
+        loaded = H3SDH3GpuOptimizedModelLoader.execute(gpu_profile, picked_main)
+    else:
+        loaded = H3SDH3Fl2vaGpuOptimizedModelLoader.execute(gpu_profile, picked_main)
+    model = loaded[0]
+    timings = {"main_engine": round(time.perf_counter() - started, 3)}
+    resolved_lora = str(spec.get("resolved_lora") or "")
+    patch_seconds = 0.0
+    if resolved_lora:
+        patch_started = time.perf_counter()
+        model = comfy_nodes.LoraLoaderModelOnly().load_lora_model_only(
+            model, resolved_lora, 1.0
+        )[0]
+        model = MiniMaxH3SigmaShift.execute(
+            model=model, shift_video=12.0, shift_audio=3.0
+        )[0]
+        patch_seconds = round(time.perf_counter() - patch_started, 3)
+    accelerated = H3SDH3SageAttentionAccelerator.execute(
+        model, str(spec.get("acceleration") or "自动（推荐）")
+    )
+    info = {
+        "engine": _json_or_raw(loaded[1]),
+        "acceleration": _json_or_raw(accelerated[1]),
+        "lora_name": resolved_lora,
+        "lora_patch_seconds": patch_seconds,
+    }
+    return accelerated[0], info, timings
+
+
+def _json_or_raw(value: Any) -> Any:
+    try:
+        return json.loads(value)
+    except Exception:  # noqa: BLE001 - 报告解析失败不该阻断生成
+        return {"raw": str(value)}
+
+
+def _attach_lip_sync_audio(
+    *,
+    runtime: Mapping[str, Any],
+    source_film: Any,
+    audio_vae: Any,
+    context_state: dict[str, Any],
+) -> Any:
+    """对口型：把原声编码成音频潜空间，钉进音画底片的音频一路。
+
+    H3 是音画联合扩散：底片是一对嵌套潜空间 ``(画面, 音频)``。默认两路都会
+    被采样更新，所以画面按模型自己的节奏唱，成片再把音轨换成原声就对不上。
+    这里把音频一路换成**原声的编码**，并给它一个全零噪声掩膜——零＝保留原值，
+    采样只更新画面那一路。画面要与音频对齐，只能跟着这条原声做口型。
+
+    必须在声音核心还加载着的阶段调用（编码用得到 ``audio_vae``）。
+    返回处理后的底片；结果写进 ``context_state["lip_sync"]`` 供报告使用。
+    """
+
+    state: dict[str, Any] = {
+        "applied": False,
+        "reason": "",
+        "mode": str(runtime.get("audio_mode") or ""),
+        "pinned_audio_frames": 0,
+        "audio_sample_rate": 0,
+    }
+    context_state["lip_sync"] = state
+    if state["mode"] != AUDIO_MODE_LIPSYNC:
+        state["reason"] = "未选择对口型"
+        return source_film
+    if LTXVConcatAVLatent is None:
+        state["reason"] = "当前ComfyUI缺少LTXVConcatAVLatent，已退回「使用原声」"
+        return source_film
+    if context_state.get("context_applied"):
+        # 段间引导会改写底片的主导音轨，两套机制叠在一起会互相拆台。
+        state["reason"] = "段间引导与对口型不能同时用，已跳过对口型"
+        return source_film
+    audio = runtime.get("source_audio")
+    if not isinstance(audio, Mapping) or audio.get("waveform") is None:
+        state["reason"] = "没有可用的原声轨"
+        return source_film
+    if audio_vae is None:
+        state["reason"] = "声音核心未加载，无法编码原声"
+        return source_film
+    waveform = audio.get("waveform")
+    sample_rate = int(audio.get("sample_rate") or audio.get("sampler_rate") or 0)
+    if sample_rate <= 0 or not hasattr(waveform, "shape"):
+        state["reason"] = "原声轨格式不可用"
+        return source_film
+    try:
+        import comfy.audio
+        import comfy.nested_tensor
+
+        vae_sample_rate = int(getattr(audio_vae, "audio_sample_rate", 32000) or 32000)
+        if vae_sample_rate != sample_rate:
+            waveform = comfy.audio.resample(waveform, sample_rate, vae_sample_rate)
+        encoded = audio_vae.encode(waveform[:1].movedim(1, -1))
+        samples = source_film.get("samples")
+        if samples is None:
+            state["reason"] = "底片没有样本"
+            return source_film
+        streams = samples.unbind() if getattr(samples, "is_nested", False) else (samples,)
+        video = streams[0]
+        target = int(streams[1].shape[-1]) if len(streams) > 1 else int(encoded.shape[-1])
+        # 音频潜空间对到本镜长度：长了裁掉，短了补零（补的部分也是零掩膜＝保持静音）。
+        if encoded.shape[-1] > target:
+            encoded = encoded.narrow(-1, 0, target)
+        elif encoded.shape[-1] < target:
+            pad = torch.zeros_like(encoded.narrow(-1, 0, 1)).repeat(
+                1, 1, 1, target - int(encoded.shape[-1])
+            )
+            encoded = torch.cat([encoded, pad], dim=-1)
+        audio_latent = {
+            "samples": encoded,
+            # 全零掩膜＝整条音频保持原样，采样阶段不重新生成。
+            "noise_mask": torch.zeros_like(encoded),
+        }
+        pinned = LTXVConcatAVLatent.execute(video_latent=source_film, audio_latent=audio_latent)[0]
+        state["applied"] = True
+        state["pinned_audio_frames"] = int(encoded.shape[-1])
+        state["audio_sample_rate"] = vae_sample_rate
+        state["requested_sample_rate"] = sample_rate
+        return pinned
+    except Exception as error:  # noqa: BLE001 - 对口型失败不阻断整镜，退回原行为
+        state["reason"] = "对口型注入失败：{0}".format(error)
+        return source_film
+
+
+def _apply_context_stage(
+    *,
+    runtime: Mapping[str, Any],
+    conditioning: Any,
+    source_film: Any,
+    length: int,
+    context_latent: Any = None,
+    context_frames: Any = None,
+    context_mode: Any = None,
+    context_redraw: Any = None,
+    context_audio: Any = None,
+    vision_vae: Any = None,
+    audio_vae: Any = None,
+) -> tuple[Any, Any, dict[str, Any], Any]:
+    """段间引导：必须在 VAE 还加载着的时候做完，然后才能整批卸载。
+
+    返回 ``(条件, 本镜底片, 上下文状态, 待重掩膜的底片)``。
+    重掩膜要等主模型加载后再装（``install_continue_remask``），
+    所以这里只把底片带回去。
+    """
+
+    context_state: dict[str, Any] = {
+        "context_mode": "none",
+        "context_frames": 0,
+        "context_applied": False,
+        "context_note": "未接入段间引导上下文。",
+        "context_trim_frames": 0,
+    }
+    remask_film = None
+    if context_latent is None:
+        return conditioning, source_film, context_state, remask_film
+    snapped = bridge.snap_context_frames(
+        context_frames if context_frames is not None else bridge.DEFAULT_CONTEXT_FRAMES
+    )
+    selected_context_mode = bridge.normalize_context_mode(
+        context_mode or bridge.DEFAULT_CONTEXT_MODE
+    )
+    redraw = bridge.clamp_context_redraw(
+        context_redraw if context_redraw is not None else bridge.DEFAULT_CONTEXT_REDRAW
+    )
+    context_state.update(
+        {"context_mode": selected_context_mode, "context_frames": snapped}
+    )
+    try:
+        if selected_context_mode == "continue":
+            # 引导+重绘：把上一镜尾巴写进本镜潜空间前缀，再装前缀重掩膜。
+            new_film, info = bridge.apply_continue_context(
+                latent=source_film,
+                prev_av_latent=context_latent,
+                tail_frames=None,
+                vae=vision_vae,
+                context_frames=snapped,
+                context_redraw=redraw,
+                context_audio=context_audio,
+                audio_vae=audio_vae,
+            )
+            remask_film = new_film
+            source_film = new_film
+            context_state["context_note"] = (
+                "段间引导（引导+重绘）已注入：上下文 {0} 帧，接缝重绘幅度 {1}。".format(
+                    snapped, redraw
+                )
+            )
+        else:
+            # 引导：把上一镜尾巴钉进本镜正向条件。
+            new_conditioning, info = bridge.apply_guide_context(
+                positive=conditioning,
+                prev_av_latent=context_latent,
+                tail_frames=None,
+                vae=vision_vae,
+                current_latent=source_film,
+                current_frame_count=int(length),
+                context_frames=snapped,
+                context_audio=context_audio,
+                audio_vae=audio_vae,
+            )
+            conditioning = new_conditioning
+            context_state["context_note"] = (
+                "段间引导（引导）已注入：上下文 {0} 帧。".format(snapped)
+            )
+        context_state["context_applied"] = True
+        context_state["context_trim_frames"] = int(info.get("trim_frames") or 0)
+    except Exception as error:  # noqa: BLE001 - 段间引导失败不阻断整镜
+        context_state["context_applied"] = False
+        context_state["context_note"] = "段间引导已跳过：{0}".format(error)
+    return conditioning, source_film, context_state, remask_film
 
 
 def _finish_balanced_generation(
@@ -2114,16 +2378,14 @@ def _finish_balanced_generation(
     width: int,
     height: int,
     length: int,
+    remask_film: Any = None,
+    context_state: Mapping[str, Any] | None = None,
+    stage_timings: Mapping[str, float] | None = None,
+    stage_unloads: Mapping[str, Any] | None = None,
     save_master: bool = True,
     continuity_strategy: str = "none",
-    preparation_timings: Mapping[str, float] | None = None,
-    context_latent: Any = None,
-    context_frames: Any = None,
-    context_mode: Any = None,
-    context_redraw: Any = None,
-    context_audio: Any = None,
 ):
-    timings = {str(key): round(float(value), 3) for key, value in (preparation_timings or {}).items()}
+    timings = {str(key): round(float(value), 3) for key, value in (stage_timings or {}).items()}
     requested_steps = int(steps)
     requested_generation_plan = str(generation_plan)
     inference_profile = str(runtime.get("inference_profile") or _INFERENCE_PROFILE_STANDARD)
@@ -2136,118 +2398,90 @@ def _finish_balanced_generation(
     effective_steps = int(runtime.get("effective_steps") or requested_steps)
     effective_generation_plan = str(runtime.get("scheduler") or requested_generation_plan)
     sampler_name = str(runtime.get("sampler_name") or "res_multistep")
+    context_state = dict(context_state or {})
     gpu_before: dict[str, float] = {}
     if torch.cuda.is_available():
         gpu_before = {
             "allocated_gb": round(torch.cuda.memory_allocated() / (1024**3), 3),
             "reserved_gb": round(torch.cuda.memory_reserved() / (1024**3), 3),
         }
-    # 段间引导：把上一镜的尾巴钉进本镜开头。
-    # 没接上下文就完全不动现有行为；接上了但画布不一致、形状对不上等情况
-    # 也只跳过——段间引导是增强项，不能因为它让整镜生成失败。
-    context_state: dict[str, Any] = {
-        "context_mode": "none",
-        "context_frames": 0,
-        "context_applied": False,
-        "context_note": "未接入段间引导上下文。",
-        "context_trim_frames": 0,
-    }
-    model = runtime["model"]
-    if context_latent is not None:
-        snapped = bridge.snap_context_frames(
-            context_frames if context_frames is not None else bridge.DEFAULT_CONTEXT_FRAMES
+
+    # ── 第二段：主模型进来，采样，然后立刻卸载 ──────────────────────
+    finished_film = None
+    sampling_seconds = 0.0
+    model = None
+    attention_stats: dict[str, Any] = {}
+    try:
+        model, load_info, load_timings = _stage_load_main(runtime)
+        timings.update({key: round(float(value), 3) for key, value in load_timings.items()})
+        if remask_film is not None:
+            # continue 路径的前缀重掩膜要装在主模型上，必须等它加载完。
+            model = bridge.install_continue_remask(model, remask_film, None)
+        guide_started = time.perf_counter()
+        guide = H3SDDirectorGuide.execute(model, conditioning)[0]
+        render_core = (
+            KSamplerSelect.execute(sampler_name)[0]
+            if turbo_enabled
+            else H3SDRenderKernel.execute()[0]
         )
-        selected_context_mode = bridge.normalize_context_mode(
-            context_mode or bridge.DEFAULT_CONTEXT_MODE
-        )
-        redraw = bridge.clamp_context_redraw(
-            context_redraw if context_redraw is not None else bridge.DEFAULT_CONTEXT_REDRAW
-        )
-        context_state.update(
-            {"context_mode": selected_context_mode, "context_frames": snapped}
-        )
-        try:
-            if selected_context_mode == "continue":
-                # 引导+重绘：把上一镜尾巴写进本镜潜空间前缀，再装前缀重掩膜。
-                new_film, info = bridge.apply_continue_context(
-                    latent=source_film,
-                    prev_av_latent=context_latent,
-                    tail_frames=None,
-                    vae=runtime.get("vision_vae"),
-                    context_frames=snapped,
-                    context_redraw=redraw,
-                    context_audio=context_audio,
-                    audio_vae=runtime.get("audio_vae"),
-                )
-                model = bridge.install_continue_remask(model, new_film, None)
-                source_film = new_film
-                context_state["context_note"] = (
-                    "段间引导（引导+重绘）已注入：上下文 {0} 帧，接缝重绘幅度 {1}。".format(
-                        snapped, redraw
-                    )
-                )
-            else:
-                # 引导：把上一镜尾巴钉进本镜正向条件。
-                new_conditioning, info = bridge.apply_guide_context(
-                    positive=conditioning,
-                    prev_av_latent=context_latent,
-                    tail_frames=None,
-                    vae=runtime.get("vision_vae"),
-                    current_latent=source_film,
-                    current_frame_count=int(length),
-                    context_frames=snapped,
-                    context_audio=context_audio,
-                    audio_vae=runtime.get("audio_vae"),
-                )
-                conditioning = new_conditioning
-                context_state["context_note"] = (
-                    "段间引导（引导）已注入：上下文 {0} 帧。".format(snapped)
-                )
-            context_state["context_applied"] = True
-            context_state["context_trim_frames"] = int(info.get("trim_frames") or 0)
-        except Exception as error:  # noqa: BLE001 - 段间引导失败不阻断整镜
-            context_state["context_applied"] = False
-            context_state["context_note"] = "段间引导已跳过：{0}".format(error)
-    guide_started = time.perf_counter()
-    guide = H3SDDirectorGuide.execute(model, conditioning)[0]
-    render_core = (
-        KSamplerSelect.execute(sampler_name)[0]
-        if turbo_enabled
-        else H3SDRenderKernel.execute()[0]
-    )
-    render_plan = H3SDH3FiveModeRenderStrategy.execute(
-        model, effective_steps, effective_generation_plan
-    )[0]
-    random_source = RandomNoise.execute(noise_seed=int(seed))[0]
-    timings["guide_and_schedule"] = round(time.perf_counter() - guide_started, 3)
-    sampling_started = time.perf_counter()
-    finished_film = H3SDJointRenderer.execute(
-        random_source, guide, render_core, render_plan, source_film
-    )[0]
-    sampling_seconds = time.perf_counter() - sampling_started
-    timings["sampling"] = round(sampling_seconds, 3)
-    vision_started = time.perf_counter()
-    images = H3SDVisionRestorer.execute(finished_film, runtime["vision_vae"])[0]
-    timings["video_decode"] = round(time.perf_counter() - vision_started, 3)
-    audio_mode = str(runtime.get("audio_mode") or AUDIO_MODE_GENERATE)
-    audio_started = time.perf_counter()
-    if runtime.get("audio_vae") is None:
-        # 静音与使用原声：H3 的音画是联合扩散，音频潜空间仍会被采样，但这里直接丢弃，
-        # 不解码、不封装模型音轨。
-        audio = None
-        timings["audio_decode"] = 0.0
-    else:
-        audio = H3SDAudioRestorer.execute(finished_film, runtime["audio_vae"])[0]
-        timings["audio_decode"] = round(time.perf_counter() - audio_started, 3)
-    audio_source = "none"
-    if audio_mode == AUDIO_MODE_SOURCE:
-        # 使用原声：音轨来自参考素材（参考视频原声 → 独立参考音频）。
-        source_track = runtime.get("source_audio")
-        if source_track is not None:
-            audio = _fit_audio_to_frames(source_track, int(length))
-            audio_source = "source_track"
-    elif audio is not None:
-        audio_source = "model"
+        render_plan = H3SDH3FiveModeRenderStrategy.execute(
+            model, effective_steps, effective_generation_plan
+        )[0]
+        random_source = RandomNoise.execute(noise_seed=int(seed))[0]
+        timings["guide_and_schedule"] = round(time.perf_counter() - guide_started, 3)
+        sampling_started = time.perf_counter()
+        finished_film = H3SDJointRenderer.execute(
+            random_source, guide, render_core, render_plan, source_film
+        )[0]
+        sampling_seconds = time.perf_counter() - sampling_started
+        timings["sampling"] = round(sampling_seconds, 3)
+    finally:
+        if model is not None:
+            attention_stats = dict(
+                getattr(model, "model_options", {}).get("h3sd_runtime_stats", {})
+            )
+        # 放掉引用再卸：guider 里还夹着主模型，不清掉它，权重会一直留在内存里。
+        guide = render_plan = render_core = random_source = None
+        model = None
+        unload_after_sampling = unload_all_models("采样后")
+
+    # ── 第三段：VAE 重新进来，解码，然后立刻卸载 ────────────────────
+    decode_started = time.perf_counter()
+    vision_vae = None
+    audio_vae = None
+    try:
+        vision_vae, vision_load_seconds = _stage_load_vision(runtime)
+        audio_vae, audio_load_seconds = _stage_load_audio(runtime)
+        timings["decode_vision_load"] = round(float(vision_load_seconds), 3)
+        timings["decode_audio_load"] = round(float(audio_load_seconds), 3)
+        images = H3SDVisionRestorer.execute(finished_film, vision_vae)[0]
+        timings["video_decode"] = round(time.perf_counter() - decode_started, 3)
+        audio_mode = str(runtime.get("audio_mode") or AUDIO_MODE_GENERATE)
+        audio_started = time.perf_counter()
+        if audio_vae is None or audio_mode == AUDIO_MODE_LIPSYNC:
+            # 静音与使用原声：H3 的音画是联合扩散，音频潜空间仍会被采样，
+            # 但这里直接丢弃，不解码、不封装模型音轨。
+            # 对口型：音轨就是驱动画面的那条原声，解码模型音频纯属浪费。
+            audio = None
+            timings["audio_decode"] = 0.0
+        else:
+            audio = H3SDAudioRestorer.execute(finished_film, audio_vae)[0]
+            timings["audio_decode"] = round(time.perf_counter() - audio_started, 3)
+        audio_source = "none"
+        if audio_mode in SOURCE_LIKE_MODES:
+            # 使用原声 / 对口型：音轨都来自参考素材（参考视频原声 → 独立参考音频）。
+            # 对口型时画面已经按这条原声生成，这里换回原声只是避开音频 VAE
+            # 的编解码往返损失，音轨本身与驱动画面的那条是同一条。
+            source_track = runtime.get("source_audio")
+            if source_track is not None:
+                audio = _fit_audio_to_frames(source_track, int(length))
+                audio_source = "source_track"
+        elif audio is not None:
+            audio_source = "model"
+    finally:
+        vision_vae = audio_vae = None
+        unload_after_decode = unload_all_models("解码后")
+
     # 段间引导的上下文前缀：采样出来的前若干帧是上一镜的尾巴，
     # 潜空间里前缀和本镜是连在一起的，解码之后才能分开裁。
     # 画面按帧数裁、声音按同样时长裁，两边裁一样多，音画不会错位。
@@ -2284,11 +2518,13 @@ def _finish_balanced_generation(
             "peak_allocated_gb": round(torch.cuda.max_memory_allocated() / (1024**3), 3),
             "peak_reserved_gb": round(torch.cuda.max_memory_reserved() / (1024**3), 3),
         }
-    attention_stats = dict(runtime["model"].model_options.get("h3sd_runtime_stats", {}))
+    unloads = dict(stage_unloads or {})
+    unloads["after_sampling"] = unload_after_sampling
+    unloads["after_decode"] = unload_after_decode
     report = json.dumps(
         {
             "brand": BRAND,
-            "schema": "h3sd-h3/balanced-generation-v1.0",
+            "schema": "h3sd-h3/balanced-generation-v1.1",
             "mode": mode,
             "canvas": f"{int(width)}x{int(height)}",
             "frames": int(length),
@@ -2304,19 +2540,33 @@ def _finish_balanced_generation(
             "audio_mode": audio_mode,
             "audio_source": audio_source,
             "audio_decoded": audio is not None,
-            "context_mode": context_state["context_mode"],
-            "context_frames": context_state["context_frames"],
-            "context_applied": bool(context_state["context_applied"]),
-            "context_note": str(context_state["context_note"]),
+            # 对口型的实际结果：原声有没有真的钉进采样（没钉进去会写原因）。
+            "lip_sync": dict(context_state.get("lip_sync") or {}),
+            "context_mode": context_state.get("context_mode", "none"),
+            "context_frames": context_state.get("context_frames", 0),
+            "context_applied": bool(context_state.get("context_applied")),
+            "context_note": str(context_state.get("context_note") or ""),
             "context_prefix_trimmed": int(context_prefix_trimmed),
             "context_visible_frames": int(context_visible_frames),
-            "stage": "采样",
-            "timings_seconds": timings,
+            "stage": "已出片",
+            "loading_order": "语言核心+画面VAE（+声音VAE）→ 编码 → 卸载 → 主模型 → 采样 → 卸载 → VAE → 解码 → 卸载",
+            "stage_timings_seconds": timings,
+            "component_load_seconds": {
+                "language": timings.get("language", 0.0),
+                "vision_vae": timings.get("vision_vae", 0.0),
+                "audio_vae": timings.get("audio_vae", 0.0),
+                "main_engine": timings.get("main_engine", 0.0),
+                "decode_vision_vae": timings.get("decode_vision_load", 0.0),
+                "decode_audio_vae": timings.get("decode_audio_load", 0.0),
+            },
+            "stage_unloads": unloads,
+            "model_load": load_info,
             "seconds_per_step": round(sampling_seconds / max(1, effective_steps), 3),
             "gpu_memory_before": gpu_before,
             "gpu_memory_after": gpu_after,
             "attention_runtime": attention_stats,
             "runtime_diagnostics": runtime.get("diagnostics", {}),
+            "cache_policy": "分阶段加载：编码 → 采样 → 解码，阶段之间卸载显存",
             "status": status,
         },
         ensure_ascii=False,
@@ -2363,24 +2613,67 @@ class _H3SDBaseBalancedGenerator(io.ComfyNode):
             name: _fit_keyframe_to_canvas(value, int(width), int(height), keyframe_fit)
             for name, value in frames.items()
         }
-        preparation_started = time.perf_counter()
-        result = MiniMaxH3ImageToVideo.execute(
-            clip=runtime["clip"],
-            vae=runtime["vision_vae"],
-            prompt=str(prompt),
-            width=int(width),
-            height=int(height),
-            length=int(length),
-            **fitted_frames,
-        )
-        preparation_timings = {
-            "conditioning": time.perf_counter() - preparation_started,
-        }
+        stage_timings: dict[str, float] = {}
+        # 第一段：语言核心 + 画面 VAE 进来，编码提示词与关键帧。
+        try:
+            clip, vision, audio_vae, load_timings = _stage_load_conditioning(
+                runtime,
+                need_audio=context_audio is not None
+                or str(runtime.get("audio_mode") or "") == AUDIO_MODE_LIPSYNC,
+            )
+            stage_timings.update(load_timings)
+            encode_started = time.perf_counter()
+            result = MiniMaxH3ImageToVideo.execute(
+                clip=clip,
+                vae=vision,
+                prompt=str(prompt),
+                width=int(width),
+                height=int(height),
+                length=int(length),
+                **fitted_frames,
+            )
+            stage_timings["conditioning"] = round(
+                time.perf_counter() - encode_started, 3
+            )
+            # 段间引导也吃 VAE，必须在卸载之前做完。
+            context_started = time.perf_counter()
+            conditioning, source_film, context_state, remask_film = _apply_context_stage(
+                runtime=runtime,
+                conditioning=result[0],
+                source_film=result[1],
+                length=int(length),
+                context_latent=context_latent,
+                context_frames=context_frames,
+                context_mode=context_mode,
+                context_redraw=context_redraw,
+                context_audio=context_audio,
+                vision_vae=vision,
+                audio_vae=audio_vae,
+            )
+            stage_timings["context"] = round(
+                time.perf_counter() - context_started, 3
+            )
+            # 对口型：原声必须在声音核心卸载之前编码进底片。
+            source_film = _attach_lip_sync_audio(
+                runtime=runtime,
+                source_film=source_film,
+                audio_vae=audio_vae,
+                context_state=context_state,
+            )
+        finally:
+            # 先把本阶段的局部引用放掉，再卸载：否则权重还被 Python 变量攥着，
+            # unload_all_models() 的 gc 收不走，下一段加载就会顶到内存上限。
+            clip = vision = audio_vae = None
+            unload_after_conditioning = unload_all_models("编码后")
         return _finish_balanced_generation(
             runtime=runtime,
             mode=cls.MODE,
-            conditioning=result[0],
-            source_film=result[1],
+            conditioning=conditioning,
+            source_film=source_film,
+            remask_film=remask_film,
+            context_state=context_state,
+            stage_timings=stage_timings,
+            stage_unloads={"after_conditioning": unload_after_conditioning},
             steps=steps,
             generation_plan=generation_plan,
             filename_prefix=filename_prefix,
@@ -2392,12 +2685,6 @@ class _H3SDBaseBalancedGenerator(io.ComfyNode):
             # an output node from inside this generator bypasses ComfyUI's
             # hidden prompt/extra_pnginfo injection on newer frontends.
             save_master=False,
-            preparation_timings=preparation_timings,
-            context_latent=context_latent,
-            context_frames=context_frames,
-            context_mode=context_mode,
-            context_redraw=context_redraw,
-            context_audio=context_audio,
         )
 
 
@@ -2473,50 +2760,93 @@ class H3SDH3Ref2VABalancedGenerator(io.ComfyNode):
         _ensure_runtime(runtime, "Ref2VA")
         if reference_pack.get("schema") != "h3sd-h3/full-reference-pack-v1.0":
             raise ValueError("请连接H3SD_H3全参考素材管理")
-        reference_started = time.perf_counter()
-        result = MiniMaxH3ReferenceToVideo.execute(
-            clip=runtime["clip"],
-            vae=runtime["vision_vae"],
-            audio_vae=runtime["audio_vae"],
-            prompt=str(prompt),
-            width=int(width),
-            height=int(height),
-            length=int(length),
-            ref_image_size=str(reference_size),
-            ref_images=reference_pack.get("ref_images"),
-            ref_videos=reference_pack.get("ref_videos"),
-            ref_video_audios=reference_pack.get("ref_video_audios"),
-            ref_audios=reference_pack.get("ref_audios"),
-        )
-        preparation_timings = {
-            "reference_encoding_and_conditioning": time.perf_counter() - reference_started,
-        }
-        conditioning = result[0]
-        continuity_strategy = "none"
-        if continuity_frame is not None:
-            if MiniMaxH3AddGuide is None:
-                raise RuntimeError(
-                    "当前ComfyUI缺少MiniMaxH3AddGuide，不能同时执行多参考图与精确首帧续镜；"
-                    "请升级到包含官方MiniMax H3 Add Guide能力的ComfyUI后重试。"
-                )
-            guide_started = time.perf_counter()
-            guided = MiniMaxH3AddGuide.execute(
-                positive=conditioning,
-                latent=result[1],
-                frame_idx=0,
-                vae=runtime["vision_vae"],
-                image=_fit_keyframe_to_canvas(
-                    continuity_frame, int(width), int(height), keyframe_fit
-                ),
+        stage_timings: dict[str, float] = {}
+        # 第一段：语言核心 + 画面/声音 VAE 进来，编码提示词、参考素材与精确首帧。
+        try:
+            clip, vision, audio_vae, load_timings = _stage_load_conditioning(
+                runtime, need_audio=True
             )
-            conditioning = guided[0]
-            continuity_strategy = "minimax_h3_add_guide"
-            preparation_timings["continuity_guide"] = time.perf_counter() - guide_started
+            stage_timings.update(load_timings)
+            reference_started = time.perf_counter()
+            result = MiniMaxH3ReferenceToVideo.execute(
+                clip=clip,
+                vae=vision,
+                audio_vae=audio_vae,
+                prompt=str(prompt),
+                width=int(width),
+                height=int(height),
+                length=int(length),
+                ref_image_size=str(reference_size),
+                ref_images=reference_pack.get("ref_images"),
+                ref_videos=reference_pack.get("ref_videos"),
+                ref_video_audios=reference_pack.get("ref_video_audios"),
+                ref_audios=reference_pack.get("ref_audios"),
+            )
+            stage_timings["reference_encoding_and_conditioning"] = round(
+                time.perf_counter() - reference_started, 3
+            )
+            conditioning = result[0]
+            continuity_strategy = "none"
+            if continuity_frame is not None:
+                if MiniMaxH3AddGuide is None:
+                    raise RuntimeError(
+                        "当前ComfyUI缺少MiniMaxH3AddGuide，不能同时执行多参考图与精确首帧续镜；"
+                        "请升级到包含官方MiniMax H3 Add Guide能力的ComfyUI后重试。"
+                    )
+                guide_started = time.perf_counter()
+                guided = MiniMaxH3AddGuide.execute(
+                    positive=conditioning,
+                    latent=result[1],
+                    frame_idx=0,
+                    vae=vision,
+                    image=_fit_keyframe_to_canvas(
+                        continuity_frame, int(width), int(height), keyframe_fit
+                    ),
+                )
+                conditioning = guided[0]
+                continuity_strategy = "minimax_h3_add_guide"
+                stage_timings["continuity_guide"] = round(
+                    time.perf_counter() - guide_started, 3
+                )
+            # 段间引导也吃 VAE，必须在卸载之前做完。
+            context_started = time.perf_counter()
+            conditioning, source_film, context_state, remask_film = _apply_context_stage(
+                runtime=runtime,
+                conditioning=conditioning,
+                source_film=result[1],
+                length=int(length),
+                context_latent=context_latent,
+                context_frames=context_frames,
+                context_mode=context_mode,
+                context_redraw=context_redraw,
+                context_audio=context_audio,
+                vision_vae=vision,
+                audio_vae=audio_vae,
+            )
+            stage_timings["context"] = round(
+                time.perf_counter() - context_started, 3
+            )
+            # 对口型：原声必须在声音核心卸载之前编码进底片。
+            source_film = _attach_lip_sync_audio(
+                runtime=runtime,
+                source_film=source_film,
+                audio_vae=audio_vae,
+                context_state=context_state,
+            )
+        finally:
+            # 先把本阶段的局部引用放掉，再卸载：否则权重还被 Python 变量攥着，
+            # unload_all_models() 的 gc 收不走，下一段加载就会顶到内存上限。
+            clip = vision = audio_vae = None
+            unload_after_conditioning = unload_all_models("编码后")
         return _finish_balanced_generation(
             runtime=runtime,
             mode="Ref2VA",
             conditioning=conditioning,
-            source_film=result[1],
+            source_film=source_film,
+            remask_film=remask_film,
+            context_state=context_state,
+            stage_timings=stage_timings,
+            stage_unloads={"after_conditioning": unload_after_conditioning},
             steps=steps,
             generation_plan=generation_plan,
             filename_prefix=filename_prefix,
@@ -2526,12 +2856,6 @@ class H3SDH3Ref2VABalancedGenerator(io.ComfyNode):
             length=length,
             save_master=False,
             continuity_strategy=continuity_strategy,
-            preparation_timings=preparation_timings,
-            context_latent=context_latent,
-            context_frames=context_frames,
-            context_mode=context_mode,
-            context_redraw=context_redraw,
-            context_audio=context_audio,
         )
 
 
