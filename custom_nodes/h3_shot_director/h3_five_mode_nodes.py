@@ -2521,6 +2521,17 @@ def _finish_balanced_generation(
     unloads = dict(stage_unloads or {})
     unloads["after_sampling"] = unload_after_sampling
     unloads["after_decode"] = unload_after_decode
+    lip_sync = dict(context_state.get("lip_sync") or {})
+    if lip_sync and not lip_sync.get("applied"):
+        # 对口型失败一直是静默退回「使用原声」：画面按模型自己的节奏唱，
+        # 用户只看到「口型又不对了」，得靠翻报告才知道是没钉进去。
+        # 这里把它打到控制台，原因一眼可见。
+        print(
+            "[H3SD] 对口型未生效，已退回「使用原声」：{0}".format(
+                lip_sync.get("reason") or "未知原因"
+            ),
+            flush=True,
+        )
     report = json.dumps(
         {
             "brand": BRAND,
@@ -2541,7 +2552,7 @@ def _finish_balanced_generation(
             "audio_source": audio_source,
             "audio_decoded": audio is not None,
             # 对口型的实际结果：原声有没有真的钉进采样（没钉进去会写原因）。
-            "lip_sync": dict(context_state.get("lip_sync") or {}),
+            "lip_sync": lip_sync,
             "context_mode": context_state.get("context_mode", "none"),
             "context_frames": context_state.get("context_frames", 0),
             "context_applied": bool(context_state.get("context_applied")),
