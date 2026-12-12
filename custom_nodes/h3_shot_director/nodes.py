@@ -2321,6 +2321,57 @@ class H3SDRenderKernel(io.ComfyNode):
         return KSamplerSelect.execute("res_multistep")
 
 
+class _AudioZeroNoise:
+    """对口型专用：把音频那一路的初始噪声清零。
+
+    H3 的音频不是「一次性条件」，而是每采样一步由 denoise_mask 混回干净
+    latent 的（``KSamplerX0Inpaint``：``x*mask + inpaint(...)*(1-mask)``，
+    inpaint 走基类 ``noise_scaling``＝latent + noise*sigma）。所以 sigma 越大，
+    混进来的噪声越多。4 步蒸馏时前几步 sigma 接近满值，原声几乎被噪声盖住，
+    模型看不到口型，只能按文本自由表演——注入明明成功，画面却不对嘴。
+
+    把音频一路的初始噪声清零后，音频每步都是「原声 + 0」，模型从第一步就能
+    读到它。画面那一路不动，仍然由种子决定。
+    """
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.seed = getattr(inner, "seed", 0)
+
+    def generate_noise(self, latent):
+        import comfy.nested_tensor
+
+        noise = self.inner.generate_noise(latent)
+        if getattr(noise, "is_nested", False):
+            streams = noise.unbind()
+            if len(streams) > 1:
+                return comfy.nested_tensor.NestedTensor(
+                    [streams[0], torch.zeros_like(streams[1])] + list(streams[2:])
+                )
+        return noise
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def _is_lip_sync_film(source_film) -> bool:
+    """底片的音频掩膜整条为零＝对口型已钉入（画面掩膜仍有 1）。"""
+    if not isinstance(source_film, dict):
+        return False
+    mask = source_film.get("noise_mask")
+    if mask is None or not getattr(mask, "is_nested", False):
+        return False
+    streams = mask.unbind()
+    if len(streams) < 2:
+        return False
+    try:
+        video_max = float(streams[0].float().abs().max())
+        audio_max = float(streams[1].float().abs().max())
+    except Exception:
+        return False
+    return video_max > 0.0 and audio_max == 0.0
+
+
 class H3SDJointRenderer(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -2343,8 +2394,12 @@ class H3SDJointRenderer(io.ComfyNode):
 
     @classmethod
     def execute(cls, random_source, director_guide, render_core, render_plan, source_film):
+        noise = random_source
+        # 对口型：音频一路从零噪声起手，别让 sigma 把原声盖成噪声（见 _AudioZeroNoise）。
+        if _is_lip_sync_film(source_film):
+            noise = _AudioZeroNoise(random_source)
         return SamplerCustomAdvanced.execute(
-            noise=random_source,
+            noise=noise,
             guider=director_guide,
             sampler=render_core,
             sigmas=render_plan,
