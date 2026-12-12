@@ -2162,14 +2162,21 @@ def _stage_load_main(
     timings = {"main_engine": round(time.perf_counter() - started, 3)}
     resolved_lora = str(spec.get("resolved_lora") or "")
     patch_seconds = 0.0
+    patch_started = time.perf_counter()
     if resolved_lora:
-        patch_started = time.perf_counter()
         model = comfy_nodes.LoraLoaderModelOnly().load_lora_model_only(
             model, resolved_lora, 1.0
         )[0]
-        model = MiniMaxH3SigmaShift.execute(
-            model=model, shift_video=12.0, shift_audio=3.0
-        )[0]
+    # 音视频 sigma shift 必须**无条件**设置，不能挂在「有没有 LoRA」上。
+    # H3 的音频流在采样器里按 audio_scale = shift_video / shift_audio = 12/3 = 4
+    # 缩放进包（ModelSamplingAV.process_latent_in），而 DiT 内部按训练期的 12/3
+    # 反算音频时间步与 velocity（MiniMaxH3Model.forward 的 carry）。两边只设一边，
+    # 音频 latent 的数值尺度就差了 4 倍，条件等于作废——口播工作流的模板里
+    # 这个节点（247）也是固定挂在采样链上的，不在任何条件分支里。
+    model = MiniMaxH3SigmaShift.execute(
+        model=model, shift_video=12.0, shift_audio=3.0
+    )[0]
+    if resolved_lora:
         patch_seconds = round(time.perf_counter() - patch_started, 3)
     accelerated = H3SDH3SageAttentionAccelerator.execute(
         model, str(spec.get("acceleration") or "自动（推荐）")
@@ -2315,6 +2322,61 @@ def _attach_lip_sync_audio(
         state["reason"] = "对口型注入失败（{0}）：{1}".format(state.get("stage", "?"), error)
         state["traceback_tail"] = "\n".join(tail[-3:])
         return source_film
+
+
+def _attach_lip_sync_guide(
+    *,
+    conditioning: Any,
+    source_film: Any,
+    runtime: Mapping[str, Any],
+    audio_vae: Any,
+    context_state: dict[str, Any],
+) -> Any:
+    """对口型第二步：把整段原声锚成 frame 0 的音频引导（cond_audio）。
+
+    只钉底片的音频一路是不够的。底片那一路在 H3 的 packed 序列里属于
+    **target 区**（``audio_update=True``），语义是「待生成的内容」；零掩膜
+    只是让采样器别再改写它，模型依然把它当目标而非条件。
+
+    口播工作流（ComfyUI-H3-LongVideo）用的是另一条路：模板里的
+    ``MiniMaxH3AddGuide(frame_idx=0, audio_vae, audio=原声)``。它把原声编码成
+    ``keyframe["audio_latent"]`` 追加进 conditioning，``PackedLayout`` 里落到
+    ``cond_audio`` 段（``audio_update=False``，不可更新），时间位置锚定在
+    ``cursor + FRAME_RESCALE * 0``，也就是与画面第一帧齐平。模型每一步都把它
+    当**已知条件**读，口型才有依据。
+
+    必须与 ``_attach_lip_sync_audio`` 在同一阶段调用：编码要用 ``audio_vae``，
+    而声音核心在编码结束后就卸载了。
+    """
+
+    state = context_state.get("lip_sync") or {}
+    if not state.get("applied"):
+        return conditioning
+    if MiniMaxH3AddGuide is None:
+        state["guide_reason"] = "当前ComfyUI缺少MiniMaxH3AddGuide，未加音频引导"
+        return conditioning
+    audio = runtime.get("source_audio")
+    if not isinstance(audio, Mapping):
+        state["guide_reason"] = "没有可用的原声轨"
+        return conditioning
+    waveform = audio.get("waveform")
+    sample_rate = int(audio.get("sample_rate") or audio.get("sampler_rate") or 0)
+    if waveform is None or sample_rate <= 0:
+        state["guide_reason"] = "原声轨格式不可用"
+        return conditioning
+    try:
+        guided = MiniMaxH3AddGuide.execute(
+            positive=conditioning,
+            latent=source_film,
+            frame_idx=0,
+            audio_vae=audio_vae,
+            audio={"waveform": waveform, "sample_rate": sample_rate},
+        )
+        state["guide_applied"] = True
+        return guided[0]
+    except Exception as error:  # noqa: BLE001 - 音频引导失败不阻断整镜
+        state["guide_reason"] = "音频引导失败：{0}".format(error)
+        return conditioning
 
 
 def _apply_context_stage(
@@ -2566,11 +2628,17 @@ def _finish_balanced_generation(
         if lip_sync.get("applied"):
             # 成功也要留一行：以前只在失败时打印，结果「日志里什么都没有」既可能是
             # 钉进去了，也可能是这个分支压根没走到，两种完全不同的情况看起来一样。
+            guide = (
+                "＋音频引导(cond_audio)"
+                if lip_sync.get("guide_applied")
+                else "（音频引导未加：{0}）".format(lip_sync.get("guide_reason") or "未知")
+            )
             print(
-                "[H3SD] 对口型已钉入：波形 {0} → 音频潜空间 {1} 帧（{2} Hz）".format(
+                "[H3SD] 对口型已钉入：波形 {0} → 音频潜空间 {1} 帧（{2} Hz）{3}".format(
                     "×".join(str(v) for v in (lip_sync.get("input_shape") or [])),
                     lip_sync.get("pinned_audio_frames"),
                     lip_sync.get("audio_sample_rate"),
+                    guide,
                 ),
                 flush=True,
             )
@@ -2720,6 +2788,15 @@ class _H3SDBaseBalancedGenerator(io.ComfyNode):
             source_film = _attach_lip_sync_audio(
                 runtime=runtime,
                 source_film=source_film,
+                audio_vae=audio_vae,
+                context_state=context_state,
+            )
+            # 第二步：同一段原声再锚成 frame 0 的音频引导（cond_audio），
+            # 让模型把它当「已知条件」读，而不只是钉住 target 那一路。
+            conditioning = _attach_lip_sync_guide(
+                conditioning=conditioning,
+                source_film=source_film,
+                runtime=runtime,
                 audio_vae=audio_vae,
                 context_state=context_state,
             )
@@ -2893,6 +2970,15 @@ class H3SDH3Ref2VABalancedGenerator(io.ComfyNode):
             source_film = _attach_lip_sync_audio(
                 runtime=runtime,
                 source_film=source_film,
+                audio_vae=audio_vae,
+                context_state=context_state,
+            )
+            # 第二步：同一段原声再锚成 frame 0 的音频引导（cond_audio），
+            # 让模型把它当「已知条件」读，而不只是钉住 target 那一路。
+            conditioning = _attach_lip_sync_guide(
+                conditioning=conditioning,
+                source_film=source_film,
+                runtime=runtime,
                 audio_vae=audio_vae,
                 context_state=context_state,
             )
