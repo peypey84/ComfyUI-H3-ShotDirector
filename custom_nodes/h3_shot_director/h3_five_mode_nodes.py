@@ -2240,12 +2240,40 @@ def _attach_lip_sync_audio(
         return source_film
     try:
         import comfy.audio
+        import comfy.model_management
         import comfy.nested_tensor
 
+        state["stage"] = "normalize"
         vae_sample_rate = int(getattr(audio_vae, "audio_sample_rate", 32000) or 32000)
         if vae_sample_rate != sample_rate:
             waveform = comfy.audio.resample(waveform, sample_rate, vae_sample_rate)
-        encoded = audio_vae.encode(waveform[:1].movedim(1, -1))
+        # 规范成 encode 明确要求的 [B, 2, L]。
+        # ComfyUI 的 AUDIO 是 [B, C, T]，而 encode 的签名是 [B, s, L]：第 1 维当**声道**、
+        # 第 2 维当长度。旧实现先 movedim(1, -1) 转成 [B, T, C] 再传，等于告诉它
+        # 「有 48000 个声道、每声道 1 个采样」，编出来的潜空间形状全错，
+        # 紧接着 LTXVConcatAVLatent 抛错，被 except 吞掉后静默退回「使用原声」。
+        # 另外 encode 只接受双声道，单声道要先复制成两路。
+        wave = waveform
+        if getattr(wave, "ndim", 0) == 2:
+            wave = wave.unsqueeze(0)
+        wave = wave[:1]
+        if wave.shape[1] not in (1, 2) and wave.shape[-1] in (1, 2):
+            # 上游若给的是 [B, T, C]，换回 [B, C, T]。
+            wave = wave.movedim(-1, 1)
+        if wave.shape[1] == 1:
+            wave = wave.repeat(1, 2, 1)
+        elif wave.shape[1] > 2:
+            wave = wave[:, :2]
+        try:
+            vae_device = next(audio_vae.parameters()).device
+        except Exception:
+            vae_device = comfy.model_management.get_torch_device()
+        wave = wave.to(device=vae_device, dtype=torch.float32)
+        state["input_shape"] = [int(v) for v in wave.shape]
+        state["stage"] = "encode"
+        encoded = audio_vae.encode(wave)
+        state["encoded_shape"] = [int(v) for v in encoded.shape]
+        state["stage"] = "align"
         samples = source_film.get("samples")
         if samples is None:
             state["reason"] = "底片没有样本"
@@ -2266,6 +2294,7 @@ def _attach_lip_sync_audio(
             # 全零掩膜＝整条音频保持原样，采样阶段不重新生成。
             "noise_mask": torch.zeros_like(encoded),
         }
+        state["stage"] = "concat"
         pinned = LTXVConcatAVLatent.execute(video_latent=source_film, audio_latent=audio_latent)[0]
         state["applied"] = True
         state["pinned_audio_frames"] = int(encoded.shape[-1])
@@ -2273,7 +2302,14 @@ def _attach_lip_sync_audio(
         state["requested_sample_rate"] = sample_rate
         return pinned
     except Exception as error:  # noqa: BLE001 - 对口型失败不阻断整镜，退回原行为
-        state["reason"] = "对口型注入失败：{0}".format(error)
+        import traceback
+
+        tail = traceback.format_exc().strip().splitlines()
+        # 把「卡在哪一步」写进报告：normalize / encode / align / concat。
+        # 只写 str(error) 时，形状类错误往往是一句 unsqueeze/repeat 的空话，
+        # 看不出是声道还是长度对不上。
+        state["reason"] = "对口型注入失败（{0}）：{1}".format(state.get("stage", "?"), error)
+        state["traceback_tail"] = "\n".join(tail[-3:])
         return source_film
 
 
