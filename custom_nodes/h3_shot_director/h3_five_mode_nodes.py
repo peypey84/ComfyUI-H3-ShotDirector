@@ -2562,16 +2562,28 @@ def _finish_balanced_generation(
     unloads["after_sampling"] = unload_after_sampling
     unloads["after_decode"] = unload_after_decode
     lip_sync = dict(context_state.get("lip_sync") or {})
-    if lip_sync and not lip_sync.get("applied"):
-        # 对口型失败一直是静默退回「使用原声」：画面按模型自己的节奏唱，
-        # 用户只看到「口型又不对了」，得靠翻报告才知道是没钉进去。
-        # 这里把它打到控制台，原因一眼可见。
-        print(
-            "[H3SD] 对口型未生效，已退回「使用原声」：{0}".format(
-                lip_sync.get("reason") or "未知原因"
-            ),
-            flush=True,
-        )
+    if lip_sync and str(lip_sync.get("mode") or "") == AUDIO_MODE_LIPSYNC:
+        if lip_sync.get("applied"):
+            # 成功也要留一行：以前只在失败时打印，结果「日志里什么都没有」既可能是
+            # 钉进去了，也可能是这个分支压根没走到，两种完全不同的情况看起来一样。
+            print(
+                "[H3SD] 对口型已钉入：波形 {0} → 音频潜空间 {1} 帧（{2} Hz）".format(
+                    "×".join(str(v) for v in (lip_sync.get("input_shape") or [])),
+                    lip_sync.get("pinned_audio_frames"),
+                    lip_sync.get("audio_sample_rate"),
+                ),
+                flush=True,
+            )
+        else:
+            # 对口型失败一直是静默退回「使用原声」：画面按模型自己的节奏唱，
+            # 用户只看到「口型又不对了」，得靠翻报告才知道是没钉进去。
+            # 这里把它打到控制台，原因一眼可见。
+            print(
+                "[H3SD] 对口型未生效，已退回「使用原声」：{0}".format(
+                    lip_sync.get("reason") or "未知原因"
+                ),
+                flush=True,
+            )
     report = json.dumps(
         {
             "brand": BRAND,
