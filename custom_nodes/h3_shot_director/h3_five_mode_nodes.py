@@ -2247,12 +2247,14 @@ def _attach_lip_sync_audio(
         vae_sample_rate = int(getattr(audio_vae, "audio_sample_rate", 32000) or 32000)
         if vae_sample_rate != sample_rate:
             waveform = comfy.audio.resample(waveform, sample_rate, vae_sample_rate)
-        # 规范成 encode 明确要求的 [B, 2, L]。
-        # ComfyUI 的 AUDIO 是 [B, C, T]，而 encode 的签名是 [B, s, L]：第 1 维当**声道**、
-        # 第 2 维当长度。旧实现先 movedim(1, -1) 转成 [B, T, C] 再传，等于告诉它
-        # 「有 48000 个声道、每声道 1 个采样」，编出来的潜空间形状全错，
-        # 紧接着 LTXVConcatAVLatent 抛错，被 except 吞掉后静默退回「使用原声」。
-        # 另外 encode 只接受双声道，单声道要先复制成两路。
+        # 规范成 [B, 2, T]（batch / 声道 / 采样）。
+        # 两个约束叠在一起，错一个都编不出来：
+        #   1. VAE.encode 是**图像接口**，入口先 `movedim(-1, 1)` 把最后一维当通道，
+        #      而 first_stage_model.encode 的签名是 [B, s, L]。所以必须像官方
+        #      VAEEncodeAudio 节点那样传 `[B, T, C]` 进去，让它在内部换回 [B, C, T]；
+        #      直接传 [B, C, T] 会被再换一次成 [B, T, C]，得到「T 个声道、每声道 C 个
+        #      采样」，第一层 Conv1d(kernel=7) 立刻报 padded input size (6)。
+        #   2. encode 只接受双声道：单声道要先复制成两路，多声道取前两路。
         wave = waveform
         if getattr(wave, "ndim", 0) == 2:
             wave = wave.unsqueeze(0)
@@ -2271,7 +2273,9 @@ def _attach_lip_sync_audio(
         wave = wave.to(device=vae_device, dtype=torch.float32)
         state["input_shape"] = [int(v) for v in wave.shape]
         state["stage"] = "encode"
-        encoded = audio_vae.encode(wave)
+        # [B, 2, T] → [B, T, 2]：VAE.encode 入口会 movedim(-1, 1) 换回来，与官方
+        # VAEEncodeAudio 节点一致。少了这一步就是上面第 1 条说的那种形状灾难。
+        encoded = audio_vae.encode(wave.movedim(1, -1))
         state["encoded_shape"] = [int(v) for v in encoded.shape]
         state["stage"] = "align"
         samples = source_film.get("samples")
