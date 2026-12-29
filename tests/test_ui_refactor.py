@@ -245,6 +245,13 @@ def test_both_param_boxes_end_with_a_full_width_item():
     main = _read("h3_shot_director.js")
     assert 'shotGrid.lastElementChild?.classList.add("h3sd-span-all")' in main
     assert 'globalGrid.lastElementChild?.classList.add("h3sd-span-all")' in main
+    # 「全局生成模式」与「分镜参数 → 生成模式」必须同宽：第一行各占一列，
+    # 不能让全局独占整行而逐镜只占半行（菜单大小不一致）。
+    assert "globalGrid.firstElementChild?.classList.add" not in main
+    shot_first = main.split('overrideRow("生成模式"', 1)[1].split("const continuityRow", 1)[0]
+    global_first = main.split('field("全局生成模式"', 1)[1].split("conflictField(", 1)[0]
+    assert "select(" in global_first and "modeOptions()," in global_first
+    assert "select(modeOptions()," in shot_first
 
 
 def test_follow_checkbox_sits_on_the_label_row():

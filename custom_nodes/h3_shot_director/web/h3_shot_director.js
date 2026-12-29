@@ -4729,7 +4729,7 @@ function openWorkbench(node, state, refreshEntry) {
     globalDrawer.append(el("summary", "", "全局参数（所有镜头共用）"));
     const globalGrid = el("div", "h3sd-drawer-grid");
     globalGrid.append(
-      // 全局生成模式：单独一行放在全局参数第一行（跨两列），保证整体整齐。
+      // 全局生成模式：与分镜参数的「生成模式」同宽（各占一列），两框逐行对齐。
       field("全局生成模式", select(
         // 五种生成模式全列出来（用户反馈第 2 条），不再只留多参：
         // 与衔接方式不兼容时用冲突提示指出，而不是把选项藏起来。
@@ -4828,8 +4828,8 @@ function openWorkbench(node, state, refreshEntry) {
     if (contextVisible) {
       globalGrid.append(segmentContextBlock({ overridable: false }));
     }
-    // 「全局生成模式」在第一行并且独占整行；末项（参考素材策略）同样独占整行。
-    globalGrid.firstElementChild?.classList.add("h3sd-span-all");
+    // 第一行「全局生成模式」与「分镜参数」里的「生成模式」同宽（各占一列），
+    // 两个框逐行一一对应；末项（参考素材策略）同样独占整行。
     globalGrid.lastElementChild?.classList.add("h3sd-span-all");
 
     globalDrawer.append(globalGrid);
