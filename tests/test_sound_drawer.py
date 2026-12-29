@@ -335,6 +335,16 @@ def test_asset_changes_repaint_the_sound_drawer():
     end = dense.index('const editor = el("section", "h3sd-editor");', start)
     assert "soundAudioRefresh?.();" in dense[start:end], "renderAssets 没有回调抽屉重绘"
 
+    # renderAssets 有三处提前 return（无当前镜 / 关键帧页签 / 素材库为空），
+    # 两个抽屉的刷新必须放在这些 return 之前，否则左栏改了素材却看不到变化。
+    body = dense[start:end]
+    first_refresh = min(
+        body.index("soundAudioRefresh?.();"),
+        body.index("visualMarksRefresh?.();"),
+    )
+    first_return = body.index("return;")
+    assert first_refresh < first_return, "中栏两个抽屉的刷新被提前 return 跳过了"
+
     # D 段必须可重绘，不能只在建抽屉时跑一次循环。
     assert "const renderAudioMarks = () => {" in dense
     assert "audioMarkRows.replaceChildren();" in dense

@@ -31,6 +31,7 @@ import {
   MAX_CONTEXT_REDRAW,
   MEDIA_ACCEPT,
   MIN_CONTEXT_REDRAW,
+  MIN_REFERENCE_SECONDS,
   MODES,
   N_GRIDS,
   MODEL_COMPONENT_FIELDS,
@@ -202,10 +203,6 @@ const REF_HINTS = {
  * 污染模型对画面的理解，甚至与预期完全相反（模型反而把 X 画出来）。
  * 所以警告就写在输入框自己的备注里：用户动笔前先看见，用不着另外找说明。
  */
-const NEGATIVE_NOTE = "这一栏会整句拼进提示词的「稳定性约束」段（MiniMax H3 没有独立的反向提示词框）。"
-  + "写成「不要出现 X」这类反向描述，可能污染模型对画面的理解，甚至与预期相反——模型反而把 X 画出来。"
-  + "建议改成正向、看得见的约束，例如「画面中只有一个人」「五官与首帧一致」「全片保持同一光线方向」。";
-
 function modeLabel(code) {
   return MODES.find(([value]) => value === code)?.[1] ?? "文生";
 }
@@ -253,8 +250,14 @@ function injectDeskStyles() {
     .h3sd-topbar-center button.h3sd-danger{border-color:#6d3b3b;color:#eeb4b4}.h3sd-topbar-center button.h3sd-danger:hover{border-color:var(--h3sd-danger);color:#f6b9b9}
     .h3sd-close{justify-self:end;width:36px;height:36px;border:1px solid var(--h3sd-line);border-radius:7px;background:#18232c;color:var(--h3sd-bone);cursor:pointer}
     .h3sd-topbar-right{display:flex;align-items:center;gap:8px;justify-self:end}
-    .h3sd-track{border-bottom:1px solid var(--h3sd-line);background:#101820;padding:10px 16px;display:flex;gap:10px;align-items:stretch;overflow-x:auto}
-    .h3sd-track-head{display:flex;flex-direction:column;justify-content:center;gap:6px;flex:none;padding-right:12px;border-right:1px solid #26384a}
+    .h3sd-track{border-bottom:1px solid var(--h3sd-line);background:#101820;padding:10px 16px;display:flex;gap:10px;align-items:stretch;overflow-x:auto;position:relative}
+    /* 镜头轨标题块（镜头轨 + 成片库 + 添加分镜 / 全选 / 全不选）**冻结**在左侧：
+       横向滚动卡片时这一块不动（position:sticky），背景要不透明才能盖住滑过来的卡片。
+       sticky 的 left:0 是贴着滚动容器的 padding 外沿算的，左边那 16px 会漏出滑过去的卡片，
+       所以用等量的负外边距 + 正内边距把背景垫到最左边（内容位置不变，
+       margin-left 必须与 .h3sd-track 的 padding-left 相等），冻结时 left 也要等量左移，
+       否则会停在 16px 处、左边漏出一条滑过去的卡片。 */
+    .h3sd-track-head{position:sticky;left:-16px;z-index:3;display:flex;flex-direction:column;justify-content:center;gap:6px;flex:none;margin-left:-16px;padding-left:16px;padding-right:12px;border-right:1px solid #26384a;background:#101820}
     .h3sd-track-head strong{font-size:13px}.h3sd-track-head small{color:var(--h3sd-muted);font-size:11px}
     .h3sd-track-title-row{display:flex;align-items:center;gap:8px}
     .h3sd-track-head .h3sd-mini-row{display:flex;gap:5px}
@@ -375,8 +378,6 @@ function injectDeskStyles() {
     .h3sd-select,.h3sd-input{height:34px}
     .h3sd-smalltext{min-height:64px;resize:vertical}
     /* 参数框里的备注：控件下方的说明文字，跟着控件走，不另起一行。 */
-    .h3sd-field-stack{display:grid;gap:5px;width:100%}
-    .h3sd-field-note{margin:0;color:var(--h3sd-muted);font-size:11px;line-height:1.6}
     .h3sd-drawer{margin-top:12px;border:1px solid #2d424f;border-radius:8px;background:#111a21}.h3sd-drawer summary{padding:10px 12px;cursor:pointer;color:var(--h3sd-cyan)}
     .h3sd-drawer-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:0 12px 12px;align-items:start}
     .h3sd-inspector{padding-bottom:18px}.h3sd-inspector-body{display:grid;gap:12px;align-content:start;padding:12px}
@@ -1279,7 +1280,10 @@ function openWorkbench(node, state, refreshEntry) {
     const target = String(state.globals?.mode ?? "");
     if (!target) return;
     const list = targets ?? (state.shots ?? []).filter((item) => isGlobalShot(item, state));
-    for (const item of list) item.mode = target;
+    for (const item of list) {
+      item.mode = target;
+      delete item.mode_own;
+    }
   };
 
   /** 模式决定素材页签（与作者原版一致：首帧类走关键帧，其余走参考图）。 */
@@ -1307,6 +1311,78 @@ function openWorkbench(node, state, refreshEntry) {
     // 高亮按规范化别名匹配，和运行期的别名表是同一个名字。
     alias: `@${aliasKey(aliasWithoutAt(entry.alias))}`,
   }));
+
+  /**
+   * 本次计划里真正会进 H3 的音频素材文件名（启用的参考声音 + 勾了「原声」的参考视频）。
+   * 老素材池条目的 duration_seconds 都是 0，点「开始生成」前拿这些文件名现量一次。
+   */
+  const plannedAudioFilenames = (plan) => {
+    const names = new Set();
+    const planSet = new Set(plan);
+    (state.shots ?? []).forEach((item, offset) => {
+      if (!planSet.has(offset + 1)) return;
+      for (const group of ["audios", "videos"]) {
+        for (const slot of item?.assets?.[group] ?? []) {
+          if (!slot?.enabled || !slot?.pool_id) continue;
+          if (group === "videos" && !slot.include_audio) continue;
+          const entry = poolEntryById(state, slot.pool_id);
+          if (entry?.filename) names.add(entry.filename);
+        }
+      }
+    });
+    return [...names];
+  };
+
+  /** 量出未知时长的音轨，回填素材池；探测失败不拦生成，按「时长未知」处理。 */
+  const refreshAudioDurations = async (plan) => {
+    const pending = plannedAudioFilenames(plan).filter((name) => {
+      const entry = (state.materials?.pool ?? []).find((item) => item.filename === name);
+      return !entry || !(Number(entry.duration_seconds) > 0);
+    });
+    if (!pending.length) return;
+    try {
+      const result = await h3sdPost("/h3sd/materials/durations", { files: pending });
+      const durations = result?.durations ?? {};
+      let changed = false;
+      for (const [name, seconds] of Object.entries(durations)) {
+        const entry = (state.materials?.pool ?? []).find((item) => item.filename === name);
+        if (entry && Number(seconds) > 0) {
+          entry.duration_seconds = Number(seconds);
+          changed = true;
+        }
+      }
+      if (changed) save();
+    } catch (error) {
+      console.warn("[H3SD] 素材时长探测失败", error);
+    }
+  };
+
+  /** 本次计划里「音频不足 2 秒」的镜头清单；时长未知（0）不算，交给后端原规则。 */
+  const shortAudioProblems = (plan) => {
+    const problems = [];
+    const planSet = new Set(plan);
+    (state.shots ?? []).forEach((item, offset) => {
+      if (!planSet.has(offset + 1)) return;
+      for (const group of ["audios", "videos"]) {
+        for (const slot of item?.assets?.[group] ?? []) {
+          if (!slot?.enabled || !slot?.pool_id) continue;
+          if (group === "videos" && !slot.include_audio) continue;
+          const entry = poolEntryById(state, slot.pool_id);
+          const duration = Number(entry?.duration_seconds) || 0;
+          if (duration > 0 && duration < MIN_REFERENCE_SECONDS) {
+            problems.push({
+              index: offset + 1,
+              title: String(item?.title ?? `镜头${offset + 1}`),
+              kind: group === "audios" ? "参考声音" : "参考视频原声",
+              filename: String(entry?.filename ?? ""),
+              duration,
+            });
+          }
+        }
+      }
+    });
+    return problems;
+  };
 
   /**
    * 全局提示词里的 @素材：对**所有镜头**生效。
@@ -2050,12 +2126,12 @@ function openWorkbench(node, state, refreshEntry) {
   });
   const selectAllButton = button("h3sd-mini", "全选", () => {
     writeRunPlan(state, state.shots.map((_, index) => index + 1));
-    renderTrack();
+    syncTrackChecks();
     save();
   });
   const selectNoneButton = button("h3sd-mini", "全不选", () => {
     writeRunPlan(state, []);
-    renderTrack();
+    syncTrackChecks();
     save();
   });
   trackActions.append(addShotButton, selectAllButton, selectNoneButton);
@@ -2112,11 +2188,30 @@ function openWorkbench(node, state, refreshEntry) {
     if (enabled) plan.add(index);
     else plan.delete(index);
     writeRunPlan(state, [...plan].sort((a, b) => a - b));
-    renderTrack();
+    // 只同步勾选状态，不重建整条镜头轨：重建会把子节点全部清空，
+    // scrollLeft 随之归零，于是每点一次勾选框整条轨就往前跳回第 1 镜。
+    syncTrackChecks();
     save();
   };
 
+  /**
+   * 把「本次生成」的勾选状态同步到现有卡片上（不重建卡片）。
+   *
+   * 卡片的顺序就是镜头顺序，`querySelectorAll` 拿到的是同一顺序，
+   * 所以第 N 个复选框对应第 N 镜。
+   */
+  function syncTrackChecks() {
+    const plan = new Set(parseRunPlan(state));
+    track.querySelectorAll(".h3sd-plan-check input").forEach((input, index) => {
+      input.checked = plan.has(index + 1);
+    });
+    updatePlanSummary();
+  }
+
   function renderTrack() {
+    // 重建卡片前记下横向滚动位置：先清空子节点会让 scrollWidth 缩水、scrollLeft 归零。
+    // 用户横着翻到第 30 镜时，任何一次重画（改设置、冲突刷新）都不该把他弹回开头。
+    const keepScroll = track.scrollLeft;
     [...track.children].slice(1).forEach((child) => child.remove());
     const plan = new Set(parseRunPlan(state));
     state.shots.forEach((item, index) => {
@@ -2160,6 +2255,7 @@ function openWorkbench(node, state, refreshEntry) {
       card.append(top, meta, checkLabel, actions);
       // 勾选「本次生成」时不能走 setActive：setActive 会重建整条镜头轨，
       // 复选框一旦被替换，随后的 change 事件就落不到监听器上，计划不会更新。
+      // 同理，勾选本身也走 syncTrackChecks 就地改状态，不重建卡片。
       card.addEventListener("click", (event) => {
         if (event.target.closest(".h3sd-plan-check")) return;
         setActive(index + 1);
@@ -2168,6 +2264,8 @@ function openWorkbench(node, state, refreshEntry) {
     });
     updatePlanSummary();
     shotId.textContent = `${normalizeProjectName(state.project.name) || PENDING_PROJECT_LABEL}｜第${activeIndex}镜`;
+    // 卡片重建完再把横向位置放回去（新内容更长时浏览器会自己夹到合法范围）。
+    if (track.scrollLeft !== keepScroll) track.scrollLeft = keepScroll;
   }
 
   /* -------------------------- 素材区 -------------------------- */
@@ -2671,6 +2769,11 @@ function openWorkbench(node, state, refreshEntry) {
   }
 
   function renderAssets() {
+    // 中栏「背景声与配乐」和「视觉参考设定」都是按本镜素材算的；
+    // 这个函数有多处提前 return（无当前镜 / 关键帧页签 / 素材库为空），
+    // 所以两块刷新必须放在最前面，左栏一改就同步，不能放在函数末尾。
+    soundAudioRefresh?.();
+    visualMarksRefresh?.();
     const current = shot();
     if (!current) return;
     assetsNote.textContent = `${current.title}｜${modeLabel(current.mode)}`;
@@ -2707,6 +2810,7 @@ function openWorkbench(node, state, refreshEntry) {
       text.append(document.createTextNode(`本镜已开启 ${referenceCount} 项参考素材，切到多参模式后才会一起送进 H3。`));
       const jump = button("h3sd-mini", "切到多参模式", () => {
         current.mode = "Ref2VA";
+        current.mode_own = current.mode !== state.globals.mode;
         assetNotice = "已切到多参模式：参考素材会随本镜一起送进 H3。";
         renderEditor();
         renderAssets();
@@ -2721,6 +2825,7 @@ function openWorkbench(node, state, refreshEntry) {
       text.append(document.createTextNode("开启素材会自动把本镜切到多参模式。"));
       const jump = button("h3sd-mini", "切到多参模式", () => {
         current.mode = "Ref2VA";
+        current.mode_own = current.mode !== state.globals.mode;
         assetNotice = "已切到多参模式：参考素材会随本镜一起送进 H3。";
         renderEditor();
         renderAssets();
@@ -2783,9 +2888,6 @@ function openWorkbench(node, state, refreshEntry) {
         assetList.append(materialRow(current, entry, -1));
       }
     }
-    // 素材变了，声音抽屉里依赖素材的两块（原声轨下拉 / 逐路 <Audio N>）要跟着重绘。
-    soundAudioRefresh?.();
-    visualMarksRefresh?.();
   }
 
   /* --------------------------- 编辑区 -------------------------- */
@@ -2851,6 +2953,7 @@ function openWorkbench(node, state, refreshEntry) {
           // 模式优先：只改镜头模式，**不动衔接方式**。
           // 与生效衔接方式不兼容时由提示行指出冲突，改哪一边由用户自己决定。
           current.mode = code;
+          current.mode_own = code !== state.globals.mode;
           // 素材页签跟着模式走（与作者原版一致）。
           assetTab = assetTabForMode(code);
           state.ui.active_asset_tab = assetTab;
@@ -3129,6 +3232,8 @@ function openWorkbench(node, state, refreshEntry) {
         });
         return field(label, input);
       };
+      /** 秒数那一行：歌词块把它整行藏起来（时间跟所在行走）。 */
+      let timeRow = null;
       if (block.kind === "visible_text") {
         grid.append(
           numberField("起始秒", "start"),
@@ -3167,7 +3272,16 @@ function openWorkbench(node, state, refreshEntry) {
           ),
           field(
             "类型",
-            select(dialogueKindOptions(), params.kind_line, (value) => setParam("kind_line", value)),
+            select(dialogueKindOptions(), params.kind_line, (value) => {
+              setParam("kind_line", value);
+              // 歌词的唱词有快有慢，秒数填不出来：时间交给所在行（见 syncInlineBlockTimes）。
+              if (timeRow) timeRow.style.display = value === "lyric" ? "none" : "";
+            }),
+            {
+              hint:
+                "歌词＝唱出来的句子，编译成「… sings: <d>[语言] 原文</d>」。" +
+                "歌词块不用填秒数：它在正文里的位置就是它的时间。",
+            },
           ),
           field(
             "语言",
@@ -3200,9 +3314,13 @@ function openWorkbench(node, state, refreshEntry) {
             "跨切镜延续",
             select(continuityPhraseOptions(), params.continuity, (value) => setParam("continuity", value)),
           ),
-          numberField("起始秒", "start"),
-          numberField("结束秒", "end"),
         );
+        // 秒数：台词块保留（要写清这一句落在行内哪一段）；歌词块隐藏 —— 唱词
+        // 有快有慢、句首句尾还有非歌词段，手填秒数纯属反人类，时间跟着所在行走。
+        timeRow = el("div", "h3sd-span-all");
+        timeRow.append(numberField("起始秒", "start"), numberField("结束秒", "end"));
+        timeRow.style.display = String(params.kind_line ?? "") === "lyric" ? "none" : "";
+        grid.append(timeRow);
       }
       grid.append(notice);
       /** 删掉这个块：正文里的定界符与内容一起抹掉，参数也一并去掉。 */
@@ -3733,28 +3851,6 @@ function openWorkbench(node, state, refreshEntry) {
     };
     soundAudioRefresh();
 
-    // 「其他设定」：禁止项 + 额外导演要求。位置挪到「最终提示词」正上方。
-    const otherDrawer = el("details", "h3sd-drawer");
-    otherDrawer.append(el("summary", "", "其他设定"));
-    // 抽屉键沿用旧名「negative」：只为保住用户已经记住的开合状态，键本身不出现在界面上。
-    bindDrawer(otherDrawer, { key: "negative", defaultOpen: false, shotId: current.id });
-    const otherGrid = el("div", "h3sd-drawer-grid");
-    // 禁止项：反向提示词的警告就写在输入框自己的备注里，不另开一块说明。
-    const negativeControl = el("div", "h3sd-field-stack");
-    negativeControl.append(
-      textArea(current.negative, (value) => { current.negative = value; save(); }, {
-        placeholder: "这一镜不想出现的东西（会整句拼进提示词的「稳定性约束」）",
-      }),
-      el("p", "h3sd-field-note", NEGATIVE_NOTE),
-    );
-    otherGrid.append(
-      field("禁止项", negativeControl),
-      field("额外导演要求", textArea(current.advanced_supplement, (value) => { current.advanced_supplement = value; save(); }, {
-        placeholder: "这一镜额外的硬性要求：人物身份全程一致；结尾稳定停住。",
-      })),
-    );
-    otherDrawer.append(otherGrid);
-
     const styleDrawer = el("details", "h3sd-drawer");
     // 标题里的「（高级）」四个字按用户要求去掉：就叫「宫格」。
     styleDrawer.append(el("summary", "", "宫格"));
@@ -3903,9 +3999,9 @@ function openWorkbench(node, state, refreshEntry) {
     visualMarksRefresh = renderVisualMarks;
     renderVisualMarks();
 
-    editor.append(visualDrawer, soundDrawer, styleDrawer, otherDrawer);
+    editor.append(visualDrawer, soundDrawer, styleDrawer);
     // 最终提示词放最后：先写上面这些，再看拼出来是什么。
-    // 「其他设定」紧挨在它上面——先改设定，再对答案。
+    // 已删除「其他设定」抽屉；中栏顺序：镜头设定 → 视觉参考设定 → 背景声与配乐 → 宫格 → 最终提示词。
     editor.append(previewDrawer);
     // 状态可能刚变过（改衔接方式、改模式、改全局档）：重算一次冲突锁定。
     lockRunButtonOnConflict();
@@ -4458,7 +4554,7 @@ function openWorkbench(node, state, refreshEntry) {
     /* ------------------------------------------------------------------ *
      * 右栏两个框是**一对孪生面板**：项目、顺序、控件样式完全一样，       *
      * 逐镜那边多一个标题右侧的「跟随全局」勾选框。                        *
-     * 9 个设置项一一对应，最后一项（参考素材策略）两边都占满整行。        *
+     * 每个设置项一一对应，最后一项（参考素材策略）两边都占满整行。        *
      * ------------------------------------------------------------------ */
 
     // 段间引导（运动上下文）：两个框里同时出现，结构一模一样。
@@ -4475,6 +4571,33 @@ function openWorkbench(node, state, refreshEntry) {
     bindDrawer(shotDrawer, { key: "shot", defaultOpen: true, shotId: current.id });
     shotDrawer.append(el("summary", "", "分镜参数（本镜覆盖，不勾选＝跟随全局）"));
     const shotGrid = el("div", "h3sd-drawer-grid");
+    const modeRow = overrideRow("生成模式", {
+      get: () => (current.mode_own ? String(current.mode ?? "") : null),
+      set: (value) => {
+        if (value === null) {
+          delete current.mode_own;
+          current.mode = state.globals.mode;
+        } else {
+          current.mode = String(value);
+          current.mode_own = true;
+        }
+      },
+      control: select(modeOptions(), current.mode_own ? current.mode : state.globals.mode),
+      parse: (value) => String(value),
+      globalValue: () => modeLabel(String(state.globals.mode ?? "")),
+      hint: ownOrGlobalHint(
+        "这一镜用哪种生成方式（文生 / 首帧 / 首尾帧 / 首尾帧音视频 / 多参）。不勾＝跟随全局生成模式；"
+          + "勾上＝本镜自己定，之后改全局也不会动它。模式与生效衔接方式不兼容时由冲突提示指出。",
+        () => Boolean(current.mode_own),
+        () => modeLabel(String(state.globals.mode ?? "")),
+      ),
+      after: () => {
+        renderEditor();
+        renderAssets();
+        renderTrack();
+      },
+    });
+    modeRow.classList.toggle("h3sd-field-error", conflictIndexSet().has(activeIndex));
     const continuityRow = overrideRow("衔接方式", {
         get: () => current.continuity.mode ?? null,
         set: (value) => {
@@ -4498,6 +4621,7 @@ function openWorkbench(node, state, refreshEntry) {
     // 冲突时这个框的边框变红（只改边框，字体与背景不变）。
     continuityRow.classList.toggle("h3sd-field-error", conflictIndexSet().has(activeIndex));
     shotGrid.append(
+      modeRow,
       continuityRow,
       overrideRow("声音模式", {
         get: () => current.production?.audio_mode ?? null,
@@ -4607,9 +4731,9 @@ function openWorkbench(node, state, refreshEntry) {
     globalGrid.append(
       // 全局生成模式：单独一行放在全局参数第一行（跨两列），保证整体整齐。
       field("全局生成模式", select(
-        // 只列与当前全局衔接方式兼容的模式：避免「下拉写着 A、实际生效 B」。
-        modeOptions().filter(([code]) =>
-          allowedModesForContinuity(state.globals.continuity_mode).includes(code)),
+        // 五种生成模式全列出来（用户反馈第 2 条），不再只留多参：
+        // 与衔接方式不兼容时用冲突提示指出，而不是把选项藏起来。
+        modeOptions(),
         state.globals.mode,
         (value) => {
           // 只同步「全局分镜」；自己定过项的镜头不动。
@@ -4627,7 +4751,7 @@ function openWorkbench(node, state, refreshEntry) {
         hint: hintText(
           REF_HINTS.segmentContinuity,
           "所有镜头默认的生成模式。完全跟随全局的镜头（「全局分镜」）跟着它变；"
-            + "自己定过生成模式的镜头不受影响。只列出与当前全局衔接方式兼容的模式。",
+            + "自己定过生成模式的镜头不受影响。五种模式都能选；与衔接方式不兼容时会红框提示具体冲突。",
         ),
       }),
       conflictField("全局衔接方式", select(
@@ -4637,11 +4761,8 @@ function openWorkbench(node, state, refreshEntry) {
         (value) => {
           const targets = (state.shots ?? []).filter((item) => isGlobalShot(item, state));
           state.globals.continuity_mode = value;
-          // 全局生成模式要跟全局档保持兼容，否则界面写着 A、实际生效 B。
-          const allowed = allowedModesForContinuity(value);
-          if (!allowed.includes(String(state.globals.mode ?? ""))) {
-            state.globals.mode = allowed[0];
-          }
+          // 不再静默改写全局生成模式：用户选了什么就是什么，
+          // 与衔接方式不兼容时由冲突提示指出，交给用户决定改哪一项。
           // 只同步「全局分镜」：自定分镜不动（可能因此冲突 → 提示行指出）。
           syncGlobalShots(targets);
           editorNotice = "";
@@ -5257,6 +5378,24 @@ function openWorkbench(node, state, refreshEntry) {
     }
     if (!plan.length) {
       await alertDialog({ title: "没有可生成的镜头", message: "请至少勾选一个要生成的镜头。" });
+      return;
+    }
+    // 任意一镜音频短于 2 秒 → 硬拦并弹窗：H3 要求每段参考音频 2–15 秒，
+    // 老素材的时长是 0，先向服务端现量一次，再把真正短于 2 秒的列出来。
+    await refreshAudioDurations(plan);
+    const shortAudios = shortAudioProblems(plan);
+    if (shortAudios.length) {
+      await alertDialog({
+        title: "有镜头音频不足 2 秒",
+        message:
+          shortAudios
+            .map((item) =>
+              `镜头 ${item.index}（${item.title}）的${item.kind}「${item.filename}」只有 `
+              + `${item.duration.toFixed(2)} 秒；H3 要求每段至少 ${MIN_REFERENCE_SECONDS} 秒。`,
+            )
+            .join("\n")
+          + "\n\n请换成 2 秒以上的音频（或移除该音频／取消视频「原声」）后再开始生成。",
+      });
       return;
     }
     // 声音告警（**不阻断**）：选了「使用原声」但这些镜头取不到原声，运行期会回退成生成声音。

@@ -206,6 +206,20 @@ def _register(routes: Any) -> None:
         status = 200 if not result["failed"] else 207
         return _json({"ok": not result["failed"], **result}, status=status)
 
+    @routes.post(f"{ROUTE_PREFIX}/materials/durations")
+    async def probe_material_durations(request: web.Request):
+        """量输入目录里音视频素材的真实时长（秒）。
+
+        素材池里的 ``duration_seconds`` 老条目都是 0.0（未知），点「开始生成」前
+        前端把本镜用到的音频／视频原声文件名送过来现量一次，好把 < 2 秒的拦下来。
+        """
+
+        payload = await _read_json(request)
+        files = payload.get("files") or []
+        if not isinstance(files, list):
+            return _json({"ok": False, "error": "files 必须是数组"}, status=400)
+        return _json({"ok": True, "durations": materials.probe_material_durations(files)})
+
     @routes.post(f"{ROUTE_PREFIX}/materials/upload-chunk")
     async def upload_material_chunk(request: web.Request):
         """分片上传素材。

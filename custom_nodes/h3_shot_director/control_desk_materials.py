@@ -13,7 +13,11 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
+import json
+import subprocess
 import time
+import wave
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -73,6 +77,84 @@ def detect_kind(filename: str) -> str:
         if suffix in extensions:
             return kind
     return "image"
+
+
+def _ffprobe_binary() -> str:
+    """找得到 ffprobe 就用它量音视频时长（Windows 常见安装位也兜一下）。"""
+
+    found = os.environ.get("FFPROBE_BIN") or shutil.which("ffprobe")
+    if found:
+        return found
+    # 便携版 ComfyUI 常把 ffmpeg 放在 Python 同级的 ffmpeg/bin 下，不写死盘符。
+    for base in (Path(sys.executable).parent, Path(sys.executable).parent.parent):
+        for relative in ("ffprobe.exe", "ffmpeg/bin/ffprobe.exe", "ffmpeg/bin/ffprobe"):
+            candidate = base / relative
+            if candidate.is_file():
+                return str(candidate)
+    for candidate in (
+        "/usr/bin/ffprobe",
+        "/usr/local/bin/ffprobe",
+    ):
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def probe_media_duration(path: str | os.PathLike[str]) -> float:
+    """量一段音视频的真实时长（秒）；量不到返回 0.0＝未知，不当作「短于 2 秒」。
+
+    素材池以前把 ``duration_seconds`` 写死 0.0，短于 2 秒的参考声音／视频原声
+    只能等跑节点时才被 H3 拒掉；这里提前量出来，前端点「开始生成」就能拦下并弹窗。
+    """
+
+    file_path = Path(path)
+    if not file_path.is_file():
+        return 0.0
+    if file_path.suffix.lower() == ".wav":
+        try:
+            with wave.open(str(file_path), "rb") as handle:
+                rate = handle.getframerate()
+                if rate > 0:
+                    return round(handle.getnframes() / float(rate), 3)
+        except (OSError, EOFError, wave.Error):
+            pass
+    ffprobe = _ffprobe_binary()
+    if ffprobe:
+        try:
+            result = subprocess.run(
+                [
+                    ffprobe, "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "json", str(file_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            if result.returncode == 0:
+                data = json.loads(result.stdout or "{}")
+                value = float((data.get("format") or {}).get("duration") or 0.0)
+                if value > 0:
+                    return round(value, 3)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+    return 0.0
+
+
+def probe_material_durations(filenames: Iterable[str]) -> dict[str, float]:
+    """按素材池里的相对文件名批量量时长，返回 ``{filename: seconds}``。"""
+
+    result: dict[str, float] = {}
+    for raw in filenames:
+        name = str(raw or "").strip().replace("\\", "/")
+        if not name or name in result:
+            continue
+        try:
+            result[name] = probe_media_duration(resolve_input_path(name))
+        except (OSError, ValueError, FileNotFoundError):
+            result[name] = 0.0
+    return result
 
 
 def input_root() -> str:
@@ -429,7 +511,10 @@ def build_pool_entries(
                 "kind": entry_kind,
                 "filename": pool_name,
                 "alias": alias,
-                "duration_seconds": 0.0,
+                "duration_seconds": (
+                    probe_media_duration(path)
+                    if entry_kind in ("audio", "video") else 0.0
+                ),
                 "added_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
         )

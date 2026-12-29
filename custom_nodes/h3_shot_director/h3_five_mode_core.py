@@ -916,6 +916,11 @@ def _speech_sentence(
             "while all on-screen characters" + chr(39) + " lips remain completely closed."
         )
     if kind == "lyric":
+        # 同一人后续再唱时，delivery 是 in the same voice / in the same … referenced
+        # from <Audio N>：直接拼在 sings 前面会变成 “in the same voice sings”。
+        # 歌词这里改成 “sings in the same voice”（语序正确，官方例句也是 sings 在前）。
+        if delivery.startswith("in the same") or delivery.startswith("in the reference timbre"):
+            return f"{head} sings {delivery}: <d>[{language}] {text}</d>"
         return f"{head} {delivery} sings: <d>[{language}] {text}</d>".replace("  ", " ")
     if timbre and not delivery:
         # 没有人工描述的音色时，用项目现有的简写（与 @人物 @参考声音N 快捷式一致）。

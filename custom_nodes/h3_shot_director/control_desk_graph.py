@@ -30,6 +30,7 @@ from .control_desk_state import (
     DEFAULT_CONTEXT_FRAMES,
     DEFAULT_CONTEXT_MODE,
     DEFAULT_CONTEXT_REDRAW,
+    MIN_REFERENCE_SECONDS,
     UNLOAD_BETWEEN_SHOTS,
     resolve_control_desk_plan,
     resolve_shot_config,
@@ -732,6 +733,7 @@ def build_control_desk_graph(
         raise ValueError("项目未命名：请先给项目命名再开始生成。")
 
     plan = resolve_control_desk_plan(state)
+    _check_short_reference_audio(state, plan)
     _check_required_models(plan)
     graph = GraphBuilder()
     built: dict[int, dict[str, Any]] = {}
@@ -768,6 +770,62 @@ def build_control_desk_graph(
         output_entry["trim"].out(1),
         output_entry["trim"].out(2),
     )
+
+
+def _check_short_reference_audio(state: Mapping[str, Any], plan: dict[str, Any]) -> None:
+    """后端兜底：任意一镜的参考音频短于 2 秒就不许建图。
+
+    前端点「开始生成」时已经拦了一道并弹窗；这里是防止绕过界面直接调接口。
+    只读得到真实文件、量出 >0 的时长时才判短，未知时长仍交给运行期节点检查。
+    """
+
+    pool = {
+        str(entry.get("id") or ""): str(entry.get("filename") or "")
+        for entry in ((state.get("materials") or {}).get("pool") or [])
+        if isinstance(entry, Mapping)
+    }
+    if not pool:
+        return
+    shots = list(state.get("shots") or [])
+    needed: set[str] = set()
+    for entry in plan["shots"]:
+        index = int(entry["index"])
+        if index < 1 or index > len(shots):
+            continue
+        assets = (shots[index - 1].get("assets") or {})
+        for group in ("audios", "videos"):
+            for slot in (assets.get(group) or []):
+                if not isinstance(slot, Mapping) or not slot.get("enabled"):
+                    continue
+                if group == "videos" and not slot.get("include_audio"):
+                    continue
+                filename = pool.get(str(slot.get("pool_id") or ""))
+                if filename:
+                    needed.add(filename)
+    if not needed:
+        return
+    from . import control_desk_materials as materials  # 延迟导入，避免与状态层循环引用
+
+    durations = materials.probe_material_durations(sorted(needed))
+    for entry in plan["shots"]:
+        index = int(entry["index"])
+        if index < 1 or index > len(shots):
+            continue
+        assets = (shots[index - 1].get("assets") or {})
+        for group in ("audios", "videos"):
+            for slot in (assets.get(group) or []):
+                if not isinstance(slot, Mapping) or not slot.get("enabled"):
+                    continue
+                if group == "videos" and not slot.get("include_audio"):
+                    continue
+                filename = pool.get(str(slot.get("pool_id") or ""))
+                duration = float(durations.get(filename) or 0.0) if filename else 0.0
+                if 0 < duration < MIN_REFERENCE_SECONDS:
+                    label = "参考声音" if group == "audios" else "参考视频原声"
+                    raise ValueError(
+                        f"镜头{index}的{label}「{filename}」时长为{duration:.2f}秒，"
+                        f"H3要求每段至少{MIN_REFERENCE_SECONDS:g}秒，请更换音频后再生成。"
+                    )
 
 
 def summarize_control_desk_plan(state: Mapping[str, Any]) -> dict[str, Any]:

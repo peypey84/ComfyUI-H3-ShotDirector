@@ -1985,7 +1985,14 @@ export function ownItemsOfShot(shot, state) {
   const items = [];
   const continuity = shot?.continuity ?? {};
   if (normaliseContinuityMode(continuity.mode)) items.push("衔接方式");
-  if (String(shot?.mode ?? "") !== String(state?.globals?.mode ?? "")) items.push("生成模式");
+  // mode_own＝用户显式勾了「本镜自己定」；老状态没有这个标记时仍按 mode 是否不同判断，
+  // 免得升级后全局改动把原来自定的镜头模式冲掉。
+  if (
+    shot?.mode_own === true
+    || String(shot?.mode ?? "") !== String(state?.globals?.mode ?? "")
+  ) {
+    items.push("生成模式");
+  }
   const production = shot?.production ?? {};
   const productionLabels = {
     duration_seconds: "时长",
