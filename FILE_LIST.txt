@@ -51,7 +51,7 @@ H3镜导台 / ShotDirector · 交付清单 v0.92
   custom_nodes/h3_shot_director/vendor/minimax_motion_context/segment_continuity_bridge.py  18.9 KB (19319 B)  sha256:efdcd8673942e58ea2c7c99b56180bb606c574791c3265499bdacc59750b8f9b
   custom_nodes/h3_shot_director/web/h3_shot_director.js  292.5 KB (299538 B)  sha256:07779d8f26867fe9ce397ca53f1609c2655c87dfe4688d2e7daa77c4fbfa5f4f
   custom_nodes/h3_shot_director/web/h3sd_common.js  213.7 KB (218814 B)  sha256:898199624430cd154b7aadf1027130e29a4e27575e151a93d7350b7a43d46e52
-  custom_nodes/h3_shot_director/web/h3sd_library.js  13.6 KB (13920 B)  sha256:2b8f4c050448ef25cecf917498d891b8499a46f3a4327e3f167656bd01fb82a0
+  custom_nodes/h3_shot_director/web/h3sd_library.js  14.5 KB (14869 B)  sha256:aa2127abcbf73cbde1ac74a1f83b9ddd28fac1ddde81f3f2c10c411b0f15379e
   custom_nodes/h3_shot_director/web/h3sd_materials.js  9.4 KB (9616 B)  sha256:1269bfb66721a5c0701afab84e2fe2bbcb8865ec8c23c82023a662faa5e43633
   custom_nodes/h3_shot_director/web/h3sd_pack.js  18.3 KB (18701 B)  sha256:f12780e3529e6c7348e73219cd03b3f509d0bb8c6c5770b5a7e984e5fdcbe21b
   custom_nodes/h3_shot_director/web/h3sd_pool.js  25.3 KB (25866 B)  sha256:a640d3288b5daa520c8112d70a89be57c37dd8d540b804300af094d653410c6a

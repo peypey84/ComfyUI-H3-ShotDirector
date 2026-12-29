@@ -54,7 +54,7 @@ export async function openLibraryDialog({ project = "" } = {}) {
   const title = el("h2", "", "成片库");
   const counts = el("small", "", "");
   title.append(counts);
-  const closeButton = button("h3sd-btn", "关闭", () => overlay.remove());
+  const closeButton = button("h3sd-btn", "关闭", () => close());
   head.append(title, closeButton);
 
   const tools = el("div", "h3sd-modal-tools");
@@ -123,6 +123,30 @@ export async function openLibraryDialog({ project = "" } = {}) {
   player.preload = "metadata";
   player.hidden = true;
 
+  /**
+   * 退出播放器原生全屏。
+   *
+   * 全屏是用户点 <video controls> 的原生按钮进入的：连播结束只把播放器
+   * 隐藏掉，<video> 仍占着 document.fullscreenElement，成片库看得见却点不动，
+   * 必须按 ESC 才能恢复。收尾和关面板时都要主动退出全屏。
+   */
+  const exitPlayerFullscreen = () => {
+    const full = document.fullscreenElement || document.webkitFullscreenElement || null;
+    if (!full || (full !== player && !player.contains(full))) return;
+    try {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (typeof exit === "function") {
+        Promise.resolve(exit.call(document)).catch(() => {});
+      }
+    } catch {
+      // 已经不在全屏或浏览器拒绝退出时忽略，不能挡住连播收尾。
+    }
+  };
+  const close = () => {
+    exitPlayerFullscreen();
+    overlay.remove();
+  };
+
   const grid = el("div", "h3sd-library-grid");
   const foot = el("footer", "h3sd-modal-foot");
   const note = el("small", "", "成片库不提供拼接；删除会同时移除索引记录和磁盘文件。");
@@ -147,6 +171,7 @@ export async function openLibraryDialog({ project = "" } = {}) {
     playIndex += 1;
     if (playIndex >= playlist.length) {
       player.pause();
+      exitPlayerFullscreen();
       playIndex = -1;
       player.hidden = true;
       return;
@@ -311,10 +336,10 @@ export async function openLibraryDialog({ project = "" } = {}) {
   card.append(head, tools, player, grid, foot);
   overlay.appendChild(card);
   overlay.addEventListener("pointerdown", (event) => {
-    if (event.target === overlay) overlay.remove();
+    if (event.target === overlay) close();
   });
   overlay.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") overlay.remove();
+    if (event.key === "Escape") close();
   });
   document.body.appendChild(overlay);
   await load();
