@@ -1,4 +1,4 @@
-﻿<#
+<#
     H3镜导台 / ShotDirector —— 一键安装脚本（唯一安装入口）
 
     用法：
@@ -49,6 +49,14 @@ $weights = @(
     @{ rel = "models/vae/minimax_h3_audio_vae_fp32.safetensors"; note = "声音核心（音频 VAE）"; required = $true },
     @{ rel = "models/loras/minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"; note = "Turbo 4 步（多参加速）"; required = $false },
     @{ rel = "models/loras/minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors"; note = "Turbo 8 步（其余四模式加速）"; required = $false }
+)
+
+#: 二采可选权重（只做说明，不参与上面 $weights 的拷贝与计数，缺了不拦）：
+#: 开启二采时自行放进 ComfyUI 对应目录即可，安装行为与旧版完全一致。
+$secondPassOptionalWeights = @(
+    @{ rel = "models/latent_upscale_models/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors"; note = "二采潜空间放大默认权重（latent_upscale）" },
+    @{ rel = "models/diffusion_models/二采_UNET_权重.safetensors"; note = "二采精修 UNET（refine_model，示例文件名）" },
+    @{ rel = "models/loras/二采_LoRA_权重.safetensors"; note = "二采精修 LoRA（refine_lora，示例文件名）" }
 )
 
 #: 6 个工作流（落地自检用）
@@ -310,6 +318,10 @@ if ($SkipModels) {
             if (-not $w.required) { $flag = "可选" }
             Write-Host ("      " + $w.rel + "   [" + $flag + "] " + $w.note)
         }
+        Write-Host "    二采可选权重（不装不影响一采）："
+        foreach ($w in $secondPassOptionalWeights) {
+            Write-Host ("      " + $w.rel + "   [可选] " + $w.note)
+        }
     } else {
         Write-Host ("权重来源：" + $mSrc)
         foreach ($w in $weights) {
@@ -386,6 +398,10 @@ foreach ($w in $weights) {
         if (-not $w.required) { $flag = "可选" }
         Write-Host ("  [未装] " + $w.rel + "  [" + $flag + "]  （需要模型时自行放入 models/）")
     }
+}
+Write-Host "  [可选] 二采权重（开启二采时按需放入，缺了不影响一采）："
+foreach ($w in $secondPassOptionalWeights) {
+    Write-Host ("    " + $w.rel + "  " + $w.note)
 }
 
 Write-Host ""

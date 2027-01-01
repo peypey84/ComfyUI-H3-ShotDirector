@@ -36,6 +36,7 @@ try:
         VOICE_EMOTIONS,
         VOICE_STYLES,
         migrate_camera_choices,
+        resolve_h3_dimensions,
     )
 except ImportError:  # direct pure-module tests
     from core import (  # type: ignore[no-redef]
@@ -51,6 +52,7 @@ except ImportError:  # direct pure-module tests
         VOICE_EMOTIONS,
         VOICE_STYLES,
         migrate_camera_choices,
+        resolve_h3_dimensions,
     )
 
 try:
@@ -158,6 +160,11 @@ TURBO_STEP_PATTERN = re.compile(r"(\d+)\s*step", re.IGNORECASE)
 #: 分辨率档位。与 ``core.RESOLUTION_LEVELS`` 保持一致：
 #: 768p（原生分辨率）对应 H3 的原生画布，1080p 为直接生成 1080 画布。
 RESOLUTIONS = ("360p", "480p", "512p", "720p", "768p（原生分辨率）", "1080p")
+#: 二采（第二次采样 / 精修）模式。None/空串在逐镜覆盖里表示「跟随全局」。
+SECOND_PASS_MODES = ("off", "refine", "upscale", "latent_upscale")
+#: 二采放大方法与种子策略。
+SECOND_PASS_UPSCALE_METHODS = ("h3_latent", "lanczos", "nvidia_rtx_vsr")
+SECOND_PASS_SEED_MODES = ("inherit", "offset", "independent")
 MIN_DURATION_SECONDS = 2.0
 MAX_DURATION_SECONDS = 15.0
 DURATION_STEP_SECONDS = 0.1
@@ -393,6 +400,125 @@ def _steps(value: Any, default: int = 12) -> int:
     if number not in STEPS:
         raise ValueError(f"总控台只支持{STEPS}步")
     return number
+
+
+#: 二采默认参数：与后端 second_pass.py / 前端抽屉的字段契约一一对应。
+_DEFAULT_SECOND_PASS: dict[str, Any] = {
+    "megapixels": 2.0,
+    "upscale_method": "h3_latent",
+    "latent_upscale_model": "",
+    "upscale_model": "",
+    "sampler": "euler",
+    "scheduler": "beta",
+    "steps": 3,
+    "denoise": 0.20,
+    "passes": 1,
+    "seed_mode": "inherit",
+    "seed": 0,
+    "skip_fl2v": True,
+    "keep_loaded": False,
+    "enable_latent_chunking": False,
+    "enable_tiling": False,
+    "tile_count": 2,
+    "tile_overlap": 128,
+    "model": "",
+    "lora": "",
+    "confirm_first_pass": False,
+}
+
+
+def _default_second_pass() -> dict[str, Any]:
+    return dict(_DEFAULT_SECOND_PASS)
+
+
+def _second_pass_mode(value: Any, default: str | None) -> str | None:
+    """二采档位归一：空/None 返回 ``default``，非法枚举也回 ``default``。"""
+
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text if text in SECOND_PASS_MODES else default
+
+
+def _second_pass_enum(value: Any, choices: tuple[str, ...], default: str) -> str:
+    text = str(value or "").strip()
+    return text if text in choices else default
+
+
+def _second_pass_text(value: Any, default: str = "") -> str:
+    if value is None or isinstance(value, (Mapping, list, tuple, dict, set)):
+        return default
+    text = str(value).strip()
+    return text or default
+
+
+def _second_pass_float(value: Any, default: float, low: float, high: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number):
+        return default
+    return min(high, max(low, number))
+
+
+def _second_pass_int(value: Any, default: int, low: int, high: int) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return min(high, max(low, number))
+
+
+def normalise_second_pass(value: Any) -> dict[str, Any]:
+    """二采全局参数白名单归一（导演包导入等外部来源共用同一份值域校验）。"""
+
+    raw = value if isinstance(value, Mapping) else {}
+    return {
+        "megapixels": _second_pass_float(
+            raw.get("megapixels", 2.0), 2.0, 1.0, 4.0
+        ),
+        "upscale_method": _second_pass_enum(
+            raw.get("upscale_method", "h3_latent"), SECOND_PASS_UPSCALE_METHODS, "h3_latent"
+        ),
+        "latent_upscale_model": _second_pass_text(raw.get("latent_upscale_model")),
+        "upscale_model": _second_pass_text(raw.get("upscale_model")),
+        "sampler": _second_pass_text(raw.get("sampler", "euler"), "euler"),
+        "scheduler": _second_pass_text(raw.get("scheduler", "beta"), "beta"),
+        "steps": _second_pass_int(raw.get("steps", 3), 3, 1, 12),
+        "denoise": _second_pass_float(raw.get("denoise", 0.20), 0.20, 0.01, 1.0),
+        "passes": _second_pass_int(raw.get("passes", 1), 1, 1, 4),
+        "seed_mode": _second_pass_enum(
+            raw.get("seed_mode", "inherit"), SECOND_PASS_SEED_MODES, "inherit"
+        ),
+        "seed": _seed(raw.get("seed", 0), 0),
+        "skip_fl2v": _bool(raw.get("skip_fl2v", True), True),
+        "keep_loaded": _bool(raw.get("keep_loaded", False), False),
+        "enable_latent_chunking": _bool(raw.get("enable_latent_chunking", False), False),
+        "enable_tiling": _bool(raw.get("enable_tiling", False), False),
+        "tile_count": _second_pass_int(raw.get("tile_count", 2), 2, 1, 8),
+        "tile_overlap": _second_pass_int(raw.get("tile_overlap", 128), 128, 0, 512),
+        "model": _second_pass_text(raw.get("model")),
+        "lora": _second_pass_text(raw.get("lora")),
+        "confirm_first_pass": _bool(raw.get("confirm_first_pass", False), False),
+    }
+
+
+def second_pass_target_canvas(width: int, height: int, megapixels: float) -> tuple[int, int]:
+    """按目标百万像素与一采宽高比推算二采画布（宽高对齐到 32 的倍数）。
+
+    与 ``second_pass.py`` / 建图端共用同一公式：
+    ``scale = sqrt(megapixels * 1024 * 1024 / (W * H))``，
+    再分别向上取整到 32 的倍数（例：864×480 + 2.0 → 1952×1088）。
+    """
+
+    base_width = max(32, int(width))
+    base_height = max(32, int(height))
+    target_pixels = max(0.0, float(megapixels)) * 1024 * 1024
+    scale = math.sqrt(target_pixels / (base_width * base_height))
+    target_width = max(32, math.ceil(base_width * scale / 32) * 32)
+    target_height = max(32, math.ceil(base_height * scale / 32) * 32)
+    return target_width, target_height
 
 
 def _sanitize_component(value: Any, fallback: str = "未命名项目") -> str:
@@ -990,6 +1116,8 @@ def _default_shot(index: int) -> dict[str, Any]:
             "mute": None,
             # 逐镜声音模式覆盖：None＝跟随全局；否则 generate / source / mute。
             "audio_mode": None,
+            # 逐镜二采模式覆盖：None＝跟随全局；否则 off/refine/upscale/latent_upscale。
+            "second_pass_mode": None,
         },
         # 主体清单（逐条添加）：名称（身份短语）＋ 官方四类之一 ＋ 描述 ＋ 绑定的参考图。
         # 旧状态里的「参考人物 / 参考背景」用途桶在解析时迁移成这里的主体条目。
@@ -1328,6 +1456,8 @@ def _normalise_production_override(value: Any) -> dict[str, Any]:
         "mute": None if mute is None else bool(mute),
         # 声音模式三态：None＝跟随全局。
         "audio_mode": audio_mode,
+        # 二采模式三态以上：None/空串＝跟随全局，绝不能把 None 填成默认值。
+        "second_pass_mode": _second_pass_mode(raw.get("second_pass_mode"), None),
     }
 
 
@@ -1504,6 +1634,9 @@ def _default_globals() -> dict[str, Any]:
         "context_redraw": DEFAULT_CONTEXT_REDRAW,
         "keep_tail": False,
         "reference_prev": True,
+        # 二采（第二次采样 / 精修）：默认关闭，参数白名单归一。
+        "second_pass_mode": "off",
+        "second_pass": _default_second_pass(),
         # 手动点名的模型文件：留空＝自动。
         # 多参与其余四种模式用不同家族的主模型，分开点名才不会拿错权重。
         "model_files": {
@@ -1516,6 +1649,10 @@ def _default_globals() -> dict[str, Any]:
             # 「Turbo 权重不支持某模式」的报错路径因此自然消失。
             "lora_ref2va": "",
             "lora_fl2va": "",
+            # 二采组件：潜空间放大权重 / 二采 UNET / 二采 LoRA。
+            "latent_upscale": "",
+            "refine_model": "",
+            "refine_lora": "",
         },
     }
 
@@ -1560,6 +1697,9 @@ def _normalise_model_files(value: Any) -> dict[str, str]:
         "audio": _text(raw.get("audio")).strip(),
         "lora_ref2va": lora_ref2va,
         "lora_fl2va": lora_fl2va,
+        "latent_upscale": _text(raw.get("latent_upscale")).strip(),
+        "refine_model": _text(raw.get("refine_model")).strip(),
+        "refine_lora": _text(raw.get("refine_lora")).strip(),
     }
 
 
@@ -1663,6 +1803,8 @@ def _normalise_globals(value: Any) -> dict[str, Any]:
         "context_redraw": _normalise_context_redraw(raw.get("context_redraw")),
         "keep_tail": _bool(raw.get("keep_tail", False), False),
         "reference_prev": True,
+        "second_pass_mode": _second_pass_mode(raw.get("second_pass_mode"), "off"),
+        "second_pass": normalise_second_pass(raw.get("second_pass")),
         "model_files": _normalise_model_files(raw.get("model_files")),
     }
 
@@ -2142,6 +2284,26 @@ def resolve_shot_config(
     # 主模型按模式家族分流：多参用 ref2va 家族，其余四种用 fl2va 家族。
     main_key = "main_ref2va" if config["mode"] == "Ref2VA" else "main_fl2va"
     config["main_model"] = str(model_files.get(main_key) or "")
+    # 二采生效配置：逐镜覆盖优先，否则跟随全局；目标画布按一采宽高比与 megapixels 推算。
+    effective_mode = _second_pass_mode(override.get("second_pass_mode"), None)
+    if effective_mode is None:
+        effective_mode = _second_pass_mode(globals_block.get("second_pass_mode"), "off")
+    second_pass = normalise_second_pass(globals_block.get("second_pass"))
+    try:
+        base_width, base_height = resolve_h3_dimensions(
+            config["aspect_ratio"], config["resolution"]
+        )
+    except (KeyError, TypeError, ValueError):
+        base_width, base_height = 864, 480
+    target_width, target_height = second_pass_target_canvas(
+        base_width, base_height, second_pass["megapixels"]
+    )
+    config["effective_second_pass"] = {
+        **second_pass,
+        "mode": effective_mode,
+        "target_width": target_width,
+        "target_height": target_height,
+    }
     return config
 
 
@@ -2860,6 +3022,9 @@ __all__ = [
     "MODEL_PROFILE_MODES",
     "PRODUCT_VERSION",
     "RESOLUTIONS",
+    "SECOND_PASS_MODES",
+    "SECOND_PASS_SEED_MODES",
+    "SECOND_PASS_UPSCALE_METHODS",
     "ROLE_AMBIENT",
     "ROLE_BACKGROUND",
     "ROLE_CHARACTER",
@@ -2878,9 +3043,11 @@ __all__ = [
     "default_control_desk_state",
     "find_pool_entry_by_alias",
     "normalise_material_pool",
+    "normalise_second_pass",
     "parse_control_desk_state",
     "resolve_control_desk_plan",
     "resolve_run_shots",
     "resolve_shot_config",
+    "second_pass_target_canvas",
     "shot_pool_entries",
 ]

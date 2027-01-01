@@ -33,25 +33,84 @@ def _display(english: str, chinese: str) -> str:
     return f"{NODE_PREFIX}{english}|{chinese}"
 
 
-def unload_all_models(stage: str = "") -> dict[str, Any]:
-    """卸载 ComfyUI 已加载的全部模型并清空显存，返回一份简报。
+def evict_dead_loaded_models() -> int:
+    """清掉 ``is_dead()`` 的 ComfyUI LoadedModel 槽。
 
-    ``stage`` 只用于日志，例如「编码后 / 采样后 / 解码后」。
-    单独抽出来是为了能脱机测试（不碰 ComfyUI 运行时也能验证行为）。
+    大 DiT 与 SageAttention/图缓存之间可能留弱引用循环：ModelPatcher 已经没了，
+    但 ``current_loaded_models`` 里的槽还在，``free_memory`` 会永久跳过它并报
+    ``Potential memory leak detected``。只弹出死槽、不搬运权重，才能恢复卸载记账。
+    思路对齐参考工作流 ``director/vram_cleanup.py:_evict_dead_loaded_models``。
     """
 
-    report: dict[str, Any] = {"unloaded": 0, "vram_mb": 0.0}
+    try:
+        import comfy.model_management as model_management
+    except Exception:  # noqa: BLE001 - 脱机测试时没有 ComfyUI 运行时
+        return 0
+    models = getattr(model_management, "current_loaded_models", None)
+    if not models:
+        return 0
+    evicted = 0
+    for index in range(len(models) - 1, -1, -1):
+        try:
+            if not models[index].is_dead():
+                continue
+            models.pop(index)
+            evicted += 1
+        except Exception:  # noqa: BLE001 - 单个槽异常不影响其余槽
+            continue
+    return evicted
+
+
+def cleanup_segment_vram(
+    stage: str = "",
+    *,
+    unload_models: bool = True,
+) -> dict[str, Any]:
+    """阶段显存清理：死槽驱逐 + 可选全量卸载 + prefetch 队列清理 + 软清缓存。
+
+    相对旧的 ``unload_all_models`` 补了三件参考工作流验证过的事：
+    ``cleanup_models_gc``、死槽驱逐、``comfy.model_prefetch.cleanup_prefetch_queues``，
+    并用 ``soft_empty_cache`` 替换粗暴的 ``empty_cache``（保留可复用缓存块）。
+    ``unload_models=False`` 时只清缓存与死槽，供「模型常驻复用」可选开关使用。
+    """
+
+    report: dict[str, Any] = {
+        "unloaded": 0,
+        "evicted": 0,
+        "vram_mb": 0.0,
+        "stage": stage,
+    }
+    gc.collect()
     try:
         import comfy.model_management as model_management
 
-        # 先数再卸：卸完再数永远是 0，报告会误导成「什么也没卸」。
         loaded = getattr(model_management, "loaded_models", None)
-        if callable(loaded):
+        if callable(loaded) and unload_models:
             try:
                 report["unloaded"] = len(loaded())
             except Exception:  # noqa: BLE001 - 旧版本签名不同，数量拿不到就算了
                 pass
-        model_management.unload_all_models()
+        cleanup_models_gc = getattr(model_management, "cleanup_models_gc", None)
+        if callable(cleanup_models_gc):
+            cleanup_models_gc()
+        report["evicted"] = evict_dead_loaded_models()
+        if unload_models:
+            model_management.unload_all_models()
+            cleanup_models = getattr(model_management, "cleanup_models", None)
+            if callable(cleanup_models):
+                cleanup_models()
+        report["evicted"] += evict_dead_loaded_models()
+        try:
+            import comfy.model_prefetch
+
+            cleanup_prefetch = getattr(comfy.model_prefetch, "cleanup_prefetch_queues", None)
+            if callable(cleanup_prefetch):
+                cleanup_prefetch()
+        except Exception:  # noqa: BLE001 - 无 prefetch 模块时忽略
+            pass
+        soft_empty_cache = getattr(model_management, "soft_empty_cache", None)
+        if callable(soft_empty_cache):
+            soft_empty_cache()
     except Exception as error:  # noqa: BLE001 - 卸载失败不该让整轮生成崩掉
         report["error"] = str(error)
     gc.collect()
@@ -63,21 +122,31 @@ def unload_all_models(stage: str = "") -> dict[str, Any]:
             report["vram_mb"] = round(torch.cuda.memory_allocated() / (1024**2), 2)
     except Exception as error:  # noqa: BLE001
         report.setdefault("error", str(error))
-    # 给控制台留一条我们自己的账：ComfyUI 的 "0 models unloaded." 是它在
-    # load_models_gpu 里打的，跟我们这次卸载无关，别让两句话混在一起。
     label = f"{stage}卸载" if stage else "阶段卸载"
-    if report.get("unloaded"):
+    if report.get("unloaded") or report.get("evicted"):
         logging.info(
-            "[H3SD] %s：%s 个模型，剩余显存 %.0f MB",
+            "[H3SD] %s：%s 个模型、%s 个死槽，剩余显存 %.0f MB",
             label,
             report["unloaded"],
+            report["evicted"],
             report.get("vram_mb", 0.0),
         )
-    else:
+    elif unload_models:
         logging.info("[H3SD] %s：没有已加载模型（上一段已清空）", label)
     if report.get("error"):
         logging.warning("[H3SD] %s出错：%s", label, report["error"])
     return report
+
+
+def unload_all_models(stage: str = "") -> dict[str, Any]:
+    """卸载 ComfyUI 已加载的全部模型并清空显存，返回一份简报。
+
+    ``stage`` 只用于日志，例如「编码后 / 采样后 / 解码后」。
+    单独抽出来是为了能脱机测试（不碰 ComfyUI 运行时也能验证行为）。
+    实际清理走 :func:`cleanup_segment_vram`，保留旧接口与返回键。
+    """
+
+    return cleanup_segment_vram(stage=stage, unload_models=True)
 
 
 class H3SDUnloadModels(io.ComfyNode):
@@ -146,4 +215,4 @@ class H3SDUnloadModels(io.ComfyNode):
         return io.NodeOutput(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
-__all__ = ["H3SDUnloadModels", "unload_all_models"]
+__all__ = ["H3SDUnloadModels", "unload_all_models", "cleanup_segment_vram", "evict_dead_loaded_models"]

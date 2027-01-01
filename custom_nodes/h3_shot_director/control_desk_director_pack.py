@@ -40,11 +40,13 @@ from .control_desk_state import (
     mode_label,
     normalise_material_pool,
     normalise_sound_block,
+    normalise_second_pass,
     parse_control_desk_state,
     REFERENCE_QUALITIES,
     RESOLUTIONS,
     resolve_control_desk_plan,
     resolve_shot_config,
+    SECOND_PASS_MODES,
     SCHEDULER_LABELS,
     STEPS,
 )
@@ -557,6 +559,7 @@ PRODUCTION_EXPORT_KEYS = (
     "reference_quality",
     "mute",
     "audio_mode",
+    "second_pass_mode",
 )
 
 #: 首/尾帧：状态里的槽位键 → 包内文件名前缀 + 给人看的名字。
@@ -1348,6 +1351,8 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                 "context_redraw": globals_block.get("context_redraw"),
                 "keep_tail": bool(globals_block.get("keep_tail", False)),
                 "reference_prev": bool(globals_block.get("reference_prev", True)),
+                "second_pass_mode": globals_block.get("second_pass_mode"),
+                "second_pass": globals_block.get("second_pass"),
             },
         )
         write_json(
@@ -1375,6 +1380,8 @@ def export_pack(state: Mapping[str, Any], project_name: str = "") -> tuple[bytes
                     "context_redraw": globals_block.get("context_redraw"),
                     "keep_tail": bool(globals_block.get("keep_tail", False)),
                     "reference_prev": bool(globals_block.get("reference_prev", True)),
+                    "second_pass_mode": globals_block.get("second_pass_mode"),
+                    "second_pass": globals_block.get("second_pass"),
                     "turbo": {
                         "ref2va": str(model_files.get("lora_ref2va") or ""),
                         "fl2va": str(model_files.get("lora_fl2va") or ""),
@@ -1596,6 +1603,13 @@ def _import_production(
             continue
         if key == "mute":
             result[key] = bool(value)
+            continue
+        if key == "second_pass_mode":
+            text = str(value).strip()
+            if text in SECOND_PASS_MODES:
+                result[key] = text
+            else:
+                drop(key, value, "不在 " + " / ".join(SECOND_PASS_MODES) + " 里")
             continue
         if key == "steps":
             try:
@@ -1937,6 +1951,19 @@ def _merge_state(
         report["globals_kept"] = True
     else:
         report["globals_kept"] = True
+    # 二采设置随包的落位情况：只有覆盖全局时才写进本机状态；否则如实回报「保持本机」。
+    second_pass_patch = {
+        key: value
+        for key, value in dict(globals_patch or {}).items()
+        if key.startswith("second_pass") and value is not None
+    }
+    if overwrite_globals and second_pass_patch:
+        report["second_pass"] = {"applied": True, "mode": second_pass_patch.get("second_pass_mode", "")}
+        report["second_pass_note"] = "已随包带入（二采模式：{0}）".format(
+            second_pass_patch.get("second_pass_mode") or "全局"
+        )
+    else:
+        report["second_pass"] = None
     report["global_prompt"] = {
         "applied": bool(prompt_text),
         "source": str((globals_patch or {}).get("source") or ""),
@@ -2214,6 +2241,31 @@ def _read_shared_prompt(archive: zipfile.ZipFile) -> tuple[str, str]:
     return (text, "shared_params") if text else ("", "")
 
 
+def _read_shared_second_pass(archive: zipfile.ZipFile) -> dict[str, Any]:
+    """读 ``shared_params/shared_params.json`` 里的二采全局参数。
+
+    与 ``pack.json`` 的 globals 互为兜底：包里给了合法档位/参数才写进 patch，
+    旧包没有这两键时返回空字典，保持本机原样。
+    """
+
+    if "shared_params/shared_params.json" not in set(archive.namelist()):
+        return {}
+    try:
+        payload = json.loads(archive.read("shared_params/shared_params.json").decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    if not isinstance(payload, Mapping):
+        return {}
+    patch: dict[str, Any] = {}
+    mode = payload.get("second_pass_mode")
+    if isinstance(mode, str) and mode.strip() in SECOND_PASS_MODES:
+        patch["second_pass_mode"] = mode.strip()
+    second_pass = payload.get("second_pass")
+    if isinstance(second_pass, Mapping):
+        patch["second_pass"] = normalise_second_pass(second_pass)
+    return patch
+
+
 def _read_third_party_shared(archive: zipfile.ZipFile) -> dict[str, Any]:
     """读第三方导演包的公共层：公共提示词 + 公共参考素材。
 
@@ -2286,13 +2338,13 @@ def _import_our_zip(
     if not shared_prompt:
         shared_prompt = str(globals_block.get("prompt_text") or "")
         shared_source = "pack.json" if shared_prompt else ""
-    globals_patch: dict[str, Any] = {}
+    globals_patch: dict[str, Any] = _read_shared_second_pass(archive)
     if shared_prompt:
-        globals_patch = {
+        globals_patch.update({
             "prompt_text": shared_prompt,
             "source": shared_source,
             "note": "全局提示词已按包落位",
-        }
+        })
 
     state = _import_groups(
         base_state, groups, reader, target_project, overwrite_globals, report, globals_patch=globals_patch
@@ -2323,6 +2375,8 @@ def _import_our_zip(
             "keep_tail",
             "mute",
             "audio_mode",
+            "second_pass_mode",
+            "second_pass",
         ):
             value = globals_block.get(key)
             if value is None:
@@ -2333,6 +2387,18 @@ def _import_our_zip(
                 if text not in CONTINUITY_MODES:
                     continue
                 patch[key] = text
+                continue
+            if key == "second_pass_mode":
+                # 只认合法的二采档位；空串或乱写不落位，保持本机原样。
+                text = str(value).strip()
+                if text not in SECOND_PASS_MODES:
+                    continue
+                patch[key] = text
+                continue
+            if key == "second_pass":
+                # 逐项按契约归一；包里没给或类型不对时保持本机原样。
+                if isinstance(value, Mapping):
+                    patch[key] = normalise_second_pass(value)
                 continue
             patch[key] = value
         # 全局提示词：`shared_params` 里的那份已经通过 `globals_patch` 落位了。

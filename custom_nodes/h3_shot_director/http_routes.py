@@ -413,6 +413,9 @@ def _register(routes: Any) -> None:
                 "audio",
                 "lora_ref2va",
                 "lora_fl2va",
+                "latent_upscale",
+                "refine_model",
+                "refine_lora",
             )
         }
         payload = models.describe_models(

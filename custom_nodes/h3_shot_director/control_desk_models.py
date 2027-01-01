@@ -75,6 +75,10 @@ MODEL_COMPONENTS = {
     "audio": "vae",
     "lora_ref2va": "loras",
     "lora_fl2va": "loras",
+    # 二采可选组件：潜空间放大权重 / 二采 UNET / 二采 LoRA。
+    "latent_upscale": "latent_upscale_models",
+    "refine_model": "diffusion_models",
+    "refine_lora": "loras",
 }
 
 #: 组件的中文名（界面上直接用）。
@@ -86,6 +90,9 @@ COMPONENT_LABELS = {
     "audio": "声音核心（音频VAE）",
     "lora_ref2va": "Turbo 加速权重（多参 ref2va）",
     "lora_fl2va": "Turbo 加速权重（文生/首帧/首尾帧/尾帧 fl2va）",
+    "latent_upscale": "潜空间放大权重（二采）",
+    "refine_model": "二采 UNET（精修）",
+    "refine_lora": "二采 LoRA（精修）",
 }
 
 #: 每个组件的内核默认权重（与内核写死的默认一致）。
@@ -98,6 +105,9 @@ COMPONENT_DEFAULTS = {
     "audio": AUDIO_CORE,
     "lora_ref2va": "",
     "lora_fl2va": "",
+    "latent_upscale": "minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+    "refine_model": "",
+    "refine_lora": "",
 }
 
 #: 标注「内核默认」用的清单：直接由上面的默认常量派生，不是手写的一份名单。
@@ -126,6 +136,9 @@ COMPONENT_COMPATIBILITY = {
     "audio": ("minimax_h3_audio_vae",),
     "lora_ref2va": ("minimax_h3", "ref2v"),
     "lora_fl2va": ("minimax_h3", "fl2v"),
+    "latent_upscale": ("minimax_h3_latent_upscaler", "latent_upscale", "3d_conv"),
+    "refine_model": ("minimax_h3",),
+    "refine_lora": ("minimax_h3",),
 }
 
 #: Turbo 权重文件名里的步数上限，例如 ``..._turbo_4step_...`` → 4。
@@ -269,7 +282,8 @@ def turbo_family(name: str) -> str:
 
 
 def scan_model_folders() -> dict[str, Any]:
-    """实扫 diffusion_models / text_encoders / vae，返回四类组件的全部候选。
+    """实扫 diffusion_models / text_encoders / vae / loras / latent_upscale_models，
+    返回全部可点名组件（含二采可选组件）的候选。
 
     这是只读操作：只看文件名与大小，不加载任何权重。
     """
@@ -441,6 +455,10 @@ def describe_models(
     # 另一个家族的权重也要报出来：用户可能想同时挂两套。
     other_lora_key = "lora_fl2va" if family == "ref2va" else "lora_ref2va"
     other_lora = chosen.get(other_lora_key) or ""
+    # 二采可选组件：只有用户显式点名时才写进 files，避免没装可选权重就拦停一采自检。
+    latent_upscale = chosen.get("latent_upscale") or ""
+    refine_model = chosen.get("refine_model") or ""
+    refine_lora = chosen.get("refine_lora") or ""
 
     files: list[dict[str, Any]] = [
         {
@@ -473,6 +491,32 @@ def describe_models(
                 **_describe(other_lora, lora_dir),
             }
         )
+    if latent_upscale:
+        latent_bases = _folder_bases("latent_upscale_models")
+        latent_dir = latent_bases[0] if latent_bases else _model_root() / "latent_upscale_models"
+        files.append(
+            {
+                "role": "潜空间放大权重（二采）",
+                "source": "用户选择",
+                **_describe(latent_upscale, latent_dir),
+            }
+        )
+    if refine_model:
+        files.append(
+            {
+                "role": "二采 UNET（精修）",
+                "source": "用户选择",
+                **_describe(refine_model, model_dir),
+            }
+        )
+    if refine_lora:
+        files.append(
+            {
+                "role": "二采 LoRA（精修）",
+                "source": "用户选择",
+                **_describe(refine_lora, lora_dir),
+            }
+        )
 
     missing = [item["filename"] for item in files if not item["exists"]]
     fp8_aliases = _aliases_present(
@@ -492,6 +536,11 @@ def describe_models(
         "model_directory": str(model_dir),
         "lora_directory": str(lora_dir),
         "selection": chosen,
+        "second_pass_models": {
+            "latent_upscale": latent_upscale,
+            "refine_model": refine_model,
+            "refine_lora": refine_lora,
+        },
         "turbo_lora": lora,
         "turbo_lora_key": lora_key,
         "turbo_step_cap": turbo_step_cap(lora),

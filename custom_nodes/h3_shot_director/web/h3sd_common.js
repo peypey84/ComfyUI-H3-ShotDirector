@@ -494,6 +494,30 @@ export const MODEL_COMPONENT_FIELDS = [
   ["lora_fl2va", "Turbo 加速权重（文生/首帧/首尾帧/尾帧 fl2va）"],
 ];
 export const REFERENCE_QUALITIES = ["match", "max"];
+/* 二采模式四档：值与控制台/后端状态字段严格一致，不能改名。
+   null 是分镜专有的「跟随全局」，不放进下拉选项里。 */
+export const SECOND_PASS_MODES = [
+  ["off", "关闭"],
+  ["refine", "同分辨率精修"],
+  ["upscale", "放大并二采"],
+  ["latent_upscale", "仅放大不二采"],
+];
+export const SECOND_PASS_MODE_VALUES = SECOND_PASS_MODES.map(([value]) => value);
+/* 二采放大方式：nvidia_rtx_vsr 需要额外安装 nvvfx 才能用。 */
+export const SECOND_PASS_UPSCALE_METHODS = [
+  ["h3_latent", "h3_latent（潜在空间放大）"],
+  ["lanczos", "lanczos（像素放大）"],
+  ["nvidia_rtx_vsr", "nvidia_rtx_vsr（需 nvvfx）"],
+];
+export const SECOND_PASS_UPSCALE_VALUES = SECOND_PASS_UPSCALE_METHODS.map(([value]) => value);
+export const SECOND_PASS_SAMPLERS = ["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_3m_sde", "uni_pc", "lcm"];
+export const SECOND_PASS_SCHEDULERS = ["beta", "simple", "normal", "exponential", "sgm_uniform", "ddim_uniform"];
+export const SECOND_PASS_SEED_MODES = [
+  ["inherit", "沿用一采"],
+  ["offset", "在一种子上偏移"],
+  ["independent", "独立种子"],
+];
+export const SECOND_PASS_SEED_MODE_VALUES = SECOND_PASS_SEED_MODES.map(([value]) => value);
 /* 镜头设定下拉的四个选项组。**不在前端写词表**：一律经 /h3sd/meta 的
    camera_options 取后端 h3_official_vocab 的官方词，标签是「中文 · 官方英文」。
    值进状态、进提示词，都是官方写法（Push In / with small amplitude / at slow speed）。
@@ -1224,6 +1248,99 @@ export function normaliseNegative(value) {
   return LEGACY_NEGATIVE_DEFAULTS.includes(text.trim()) ? "" : text;
 }
 
+/**
+ * 二采参数默认值（与控制台状态字段契约一一对应）。
+ *
+ * 二采＝一采成片出来后再跑一遍轻量处理：要么同分辨率少步精修，
+ * 要么先放大再少步精修。默认关闭，开启时用小额步数与低去噪，
+ * 避免把一采的画面风格洗掉。
+ */
+export function defaultSecondPass() {
+  return {
+    megapixels: 2.0,
+    upscale_method: "h3_latent",
+    latent_upscale_model: "",
+    upscale_model: "",
+    sampler: "euler",
+    scheduler: "beta",
+    steps: 3,
+    denoise: 0.20,
+    passes: 1,
+    seed_mode: "inherit",
+    seed: 0,
+    skip_fl2v: true,
+    keep_loaded: false,
+    enable_latent_chunking: false,
+    enable_tiling: false,
+    tile_count: 2,
+    tile_overlap: 128,
+    model: "",
+    lora: "",
+    confirm_first_pass: false,
+  };
+}
+
+/** 全局二采模式合法化；非法值回落成 off。 */
+export function normaliseSecondPassMode(value, fallback = "off") {
+  const mode = String(value ?? "").trim();
+  return SECOND_PASS_MODE_VALUES.includes(mode) ? mode : fallback;
+}
+
+/** 分镜二采模式合法化：**null 必须原样保留**（null＝跟随全局，不是 off）。 */
+export function normaliseShotSecondPassMode(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const mode = String(value).trim();
+  return SECOND_PASS_MODE_VALUES.includes(mode) ? mode : null;
+}
+
+function clampSecondPassNumber(value, fallback, min, max, integer = false) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  const clamped = Math.min(max, Math.max(min, parsed));
+  return integer ? Math.round(clamped) : Math.round(clamped * 1000) / 1000;
+}
+
+/** 合并并合法化 state.globals.second_pass，缺项补默认、非法值纠正。 */
+export function mergeSecondPass(raw) {
+  const base = defaultSecondPass();
+  const item = raw && typeof raw === "object" ? raw : {};
+  return {
+    ...base,
+    megapixels: clampSecondPassNumber(item.megapixels, base.megapixels, 1.0, 4.0),
+    upscale_method: SECOND_PASS_UPSCALE_VALUES.includes(String(item.upscale_method ?? ""))
+      ? String(item.upscale_method)
+      : base.upscale_method,
+    latent_upscale_model: String(item.latent_upscale_model ?? ""),
+    upscale_model: String(item.upscale_model ?? ""),
+    sampler: SECOND_PASS_SAMPLERS.includes(String(item.sampler ?? ""))
+      ? String(item.sampler)
+      : base.sampler,
+    scheduler: SECOND_PASS_SCHEDULERS.includes(String(item.scheduler ?? ""))
+      ? String(item.scheduler)
+      : base.scheduler,
+    steps: clampSecondPassNumber(item.steps, base.steps, 1, 12, true),
+    denoise: clampSecondPassNumber(item.denoise, base.denoise, 0.01, 1),
+    passes: clampSecondPassNumber(item.passes, base.passes, 1, 4, true),
+    seed_mode: SECOND_PASS_SEED_MODE_VALUES.includes(String(item.seed_mode ?? ""))
+      ? String(item.seed_mode)
+      : base.seed_mode,
+    seed: clampSecondPassNumber(item.seed, base.seed, -1, 2147483647, true),
+    skip_fl2v: item.skip_fl2v === undefined ? base.skip_fl2v : Boolean(item.skip_fl2v),
+    keep_loaded: item.keep_loaded === undefined ? base.keep_loaded : Boolean(item.keep_loaded),
+    enable_latent_chunking: item.enable_latent_chunking === undefined
+      ? base.enable_latent_chunking
+      : Boolean(item.enable_latent_chunking),
+    enable_tiling: item.enable_tiling === undefined ? base.enable_tiling : Boolean(item.enable_tiling),
+    tile_count: clampSecondPassNumber(item.tile_count, base.tile_count, 1, 8, true),
+    tile_overlap: clampSecondPassNumber(item.tile_overlap, base.tile_overlap, 0, 512, true),
+    model: String(item.model ?? ""),
+    lora: String(item.lora ?? ""),
+    confirm_first_pass: item.confirm_first_pass === undefined
+      ? base.confirm_first_pass
+      : Boolean(item.confirm_first_pass),
+  };
+}
+
 export function defaultShot(index = 1) {
   return {
     id: `shot-${index}`,
@@ -1275,6 +1392,8 @@ export function defaultShot(index = 1) {
       mute: null,
       // 声音覆盖：null＝跟随全局，取值 generate / source / mute。
       audio_mode: null,
+      // 二采覆盖：null＝跟随全局，取值 off / refine / upscale / latent_upscale。
+      second_pass_mode: null,
     },
     // 主体清单：逐条添加（名称 / 类型 / 描述 / 绑定的参考图）。
     subjects: [],
@@ -1415,6 +1534,9 @@ export function defaultState() {
       prompt_text: "",
       // 全局声音模式：生成声音 / 使用原声 / 静音。
       audio_mode: AUDIO_MODE_GENERATE,
+      // 二采总开关与二采参数：默认关闭，开启后走一采后的放大/精修链路。
+      second_pass_mode: "off",
+      second_pass: defaultSecondPass(),
       // 全局衔接方式：所有镜头默认用这一档，逐镜可以覆盖（null＝跟随全局）。
       continuity_mode: MULTI_REF_CONTINUITY_MODE,
       // 高级多参续镜（段间引导）的全局默认值：逐镜没覆盖时用这一份。
@@ -2371,7 +2493,12 @@ export function mergeShot(raw, index) {
     sound: mergeSound(raw?.sound),
     negative: normaliseNegative(raw?.negative ?? base.negative),
     advanced_supplement: String(raw?.advanced_supplement ?? ""),
-    production: { ...base.production, ...(production ?? {}) },
+    production: {
+      ...base.production,
+      ...(production ?? {}),
+      // null＝跟随全局，必须原样保留（不能变成默认 off）。
+      second_pass_mode: normaliseShotSecondPassMode(production.second_pass_mode),
+    },
     subjects: mergeSubjects(raw?.subjects),
     // 台词与画面文字（官方 §5.4／§5.5）与视觉保留四档：老状态没有这些键 → 走默认值。
     dialogue: mergeDialogue(raw?.dialogue),
@@ -2478,6 +2605,8 @@ export function mergeState(value) {
   const ui = raw?.ui ?? {};
   const shots = Array.isArray(raw?.shots) && raw.shots.length ? raw.shots : base.shots;
   base.globals = { ...base.globals, ...globals };
+  base.globals.second_pass_mode = normaliseSecondPassMode(base.globals.second_pass_mode);
+  base.globals.second_pass = mergeSecondPass(base.globals.second_pass);
   base.globals.duration_seconds = normalizeDurationSeconds(base.globals.duration_seconds);
   // 全局衔接方式：旧四档文案先迁移到新五档。
   // 不迁移的话，下拉框里根本没有这一项，浏览器会把选中值清空——
@@ -2545,6 +2674,8 @@ export function mergeState(value) {
     item.production.mute = item.production.audio_mode === null
       ? null
       : item.production.audio_mode === AUDIO_MODE_MUTE;
+    // 二采覆盖：null＝跟随全局，合法四档之外的历史脏值也归一成 null。
+    item.production.second_pass_mode = normaliseShotSecondPassMode(item.production?.second_pass_mode);
   }
   base.materials = {
     pool: Array.isArray(raw?.materials?.pool) ? raw.materials.pool : [],

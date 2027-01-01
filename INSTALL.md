@@ -142,10 +142,15 @@ powershell -ExecutionPolicy Bypass -File ".\install.ps1" -DryRun
 | **声音核心**（音频 VAE） | `models/vae/` | `minimax_h3_audio_vae_fp32.safetensors` | ✅ 必需 |
 | **Turbo 权重（多参 ref2va）** | `models/loras/` | `minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors` | ⬜ 可选 |
 | **Turbo 权重（其余四模式 fl2va）** | `models/loras/` | `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` | ⬜ 可选 |
+| **潜空间放大权重（二采）** | `models/latent_upscale_models/` | `minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors` | ⬜ 可选（二采） |
+| **二采 UNET（精修）** | `models/diffusion_models/` | 留空＝自动（可选自定义 UNET） | ⬜ 可选（二采） |
+| **二采 LoRA（精修）** | `models/loras/` | 留空＝不挂（可选自定义 LoRA） | ⬜ 可选（二采） |
 
 > **两个主模型可以只放一个吗？** 不行。两个主模型分属不同家族，
 > 都在必需清单里：缺哪个，哪个模式的镜头就跑不了。
 > Turbo 权重默认**不挂**，缺了不拦——留空就按你设的步数跑。
+> 二采三份权重也**不在必需清单里**：默认二采关闭，不装照样跑一采；
+> 只有开启 `latent_upscale` / `refine` / `upscale` 二采时才按需放入对应目录。
 
 磁盘占用约 **64 GB**（两个主模型各 19.5 GB、语言核心 14.6 GB、视频 VAE 4.7 GB、两个 Turbo 各 1.8 GB）。
 

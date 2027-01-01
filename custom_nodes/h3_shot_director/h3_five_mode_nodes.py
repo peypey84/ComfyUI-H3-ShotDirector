@@ -7,6 +7,7 @@ ComfyUI execution nodes remain implementation details called from Python.
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -84,6 +85,9 @@ from .nodes import (
     H3SDVisionRestorer,
 )
 from .vendor.minimax_motion_context import segment_continuity_bridge as bridge
+from .second_pass import continuity_output_latent, run_shot_second_pass
+
+log = logging.getLogger("h3_shot_director.five_mode_nodes")
 
 
 CATEGORY = f"{CATEGORY_ROOT}/H3五模式"
@@ -2066,6 +2070,13 @@ def _balanced_generator_common_inputs():
             optional=True,
             tooltip="上一镜的音轨；接了它就会带进上下文。",
         ),
+        io.String.Input(
+            "second_pass",
+            display_name="二采配置（镜导台自动填写）",
+            default="",
+            optional=True,
+            tooltip="JSON：由镜导台控制台把全局/分镜二采设置合并后写入；留空或 mode=off 表示不二采。",
+        ),
     ]
 
 
@@ -2486,6 +2497,7 @@ def _finish_balanced_generation(
     stage_unloads: Mapping[str, Any] | None = None,
     save_master: bool = True,
     continuity_strategy: str = "none",
+    second_pass: Any = "",
 ):
     timings = {str(key): round(float(value), 3) for key, value in (stage_timings or {}).items()}
     requested_steps = int(steps)
@@ -2510,9 +2522,15 @@ def _finish_balanced_generation(
 
     # ── 第二段：主模型进来，采样，然后立刻卸载 ──────────────────────
     finished_film = None
+    first_pass_film = None
     sampling_seconds = 0.0
     model = None
     attention_stats: dict[str, Any] = {}
+    second_pass_report: dict[str, Any] = {
+        "mode": "off", "status": "skipped", "notes": [], "passes": 0,
+        "steps": 0, "seed": int(seed), "error": "", "keep_loaded": False,
+    }
+    second_pass_ran = False
     try:
         model, load_info, load_timings = _stage_load_main(runtime)
         timings.update({key: round(float(value), 3) for key, value in load_timings.items()})
@@ -2535,6 +2553,7 @@ def _finish_balanced_generation(
         finished_film = H3SDJointRenderer.execute(
             random_source, guide, render_core, render_plan, source_film
         )[0]
+        first_pass_film = finished_film
         sampling_seconds = time.perf_counter() - sampling_started
         timings["sampling"] = round(sampling_seconds, 3)
     finally:
@@ -2545,7 +2564,32 @@ def _finish_balanced_generation(
         # 放掉引用再卸：guider 里还夹着主模型，不清掉它，权重会一直留在内存里。
         guide = render_plan = render_core = random_source = None
         model = None
-        unload_after_sampling = unload_all_models("采样后")
+        if finished_film is None:
+            # 一采没有跑完（异常/中断）：绝不进入二采，照旧卸载显存。
+            unload_after_sampling = unload_all_models("采样后")
+        else:
+            second_pass_started = time.perf_counter()
+            finished_film, second_pass_report = run_shot_second_pass(
+                runtime=runtime,
+                mode=mode,
+                conditioning=conditioning,
+                first_pass_film=finished_film,
+                seed=seed,
+                width=width,
+                height=height,
+                context_state=context_state,
+                second_pass=second_pass,
+            )
+            if second_pass_report.get("mode", "off") != "off":
+                second_pass_ran = True
+                timings["second_pass"] = round(time.perf_counter() - second_pass_started, 3)
+            if second_pass_ran and bool(second_pass_report.get("keep_loaded")):
+                unload_after_sampling = {
+                    "stage": "采样后", "unloaded": False, "evicted": 0,
+                    "vram_mb": 0.0, "note": "二采后保留模型（keep_loaded=true）",
+                }
+            else:
+                unload_after_sampling = unload_all_models("采样后")
 
     # ── 第三段：VAE 重新进来，解码，然后立刻卸载 ────────────────────
     decode_started = time.perf_counter()
@@ -2679,6 +2723,8 @@ def _finish_balanced_generation(
             "context_note": str(context_state.get("context_note") or ""),
             "context_prefix_trimmed": int(context_prefix_trimmed),
             "context_visible_frames": int(context_visible_frames),
+            # 二采实际结果：mode/status/notes/error 一眼看出有没有跑、为什么没跑、有没有退回一采。
+            "second_pass": second_pass_report,
             "stage": "已出片",
             "loading_order": "语言核心+画面VAE（+声音VAE）→ 编码 → 卸载 → 主模型 → 采样 → 卸载 → VAE → 解码 → 卸载",
             "stage_timings_seconds": timings,
@@ -2704,8 +2750,8 @@ def _finish_balanced_generation(
         indent=2,
     )
     # 音画潜空间：下一镜的段间引导从这一镜的尾巴取上下文。
-    # 取不到就交出 None，调用方自行决定要不要用。
-    av_latent = finished_film if isinstance(finished_film, dict) else None
+    av_source = continuity_output_latent(first_pass_film, finished_film, second_pass_ran)
+    av_latent = av_source if isinstance(av_source, dict) else None
     return io.NodeOutput(video, images, audio, report, av_latent)
 
 
@@ -2737,6 +2783,7 @@ class _H3SDBaseBalancedGenerator(io.ComfyNode):
         context_mode=None,
         context_redraw=None,
         context_audio=None,
+        second_pass="",
         **frames,
     ):
         _ensure_runtime(runtime, cls.MODE)
@@ -2814,6 +2861,7 @@ class _H3SDBaseBalancedGenerator(io.ComfyNode):
             context_state=context_state,
             stage_timings=stage_timings,
             stage_unloads={"after_conditioning": unload_after_conditioning},
+            second_pass=second_pass,
             steps=steps,
             generation_plan=generation_plan,
             filename_prefix=filename_prefix,
@@ -2896,6 +2944,7 @@ class H3SDH3Ref2VABalancedGenerator(io.ComfyNode):
         context_mode=None,
         context_redraw=None,
         context_audio=None,
+        second_pass="",
     ):
         _ensure_runtime(runtime, "Ref2VA")
         if reference_pack.get("schema") != "h3sd-h3/full-reference-pack-v1.0":
@@ -2996,6 +3045,7 @@ class H3SDH3Ref2VABalancedGenerator(io.ComfyNode):
             context_state=context_state,
             stage_timings=stage_timings,
             stage_unloads={"after_conditioning": unload_after_conditioning},
+            second_pass=second_pass,
             steps=steps,
             generation_plan=generation_plan,
             filename_prefix=filename_prefix,

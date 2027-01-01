@@ -41,6 +41,11 @@ import {
   REFERENCE_SLOT_LIMITS,
   RESOLUTIONS,
   SCHEDULERS,
+  SECOND_PASS_MODES,
+  SECOND_PASS_SAMPLERS,
+  SECOND_PASS_SCHEDULERS,
+  SECOND_PASS_SEED_MODES,
+  SECOND_PASS_UPSCALE_METHODS,
   SEGMENT_CONTEXT_MODE,
   INLINE_BLOCK_LABELS,
   INLINE_BLOCK_ALPHABET,
@@ -79,6 +84,7 @@ import {
   defaultDialogue,
   defaultShot,
   defaultState,
+  defaultSecondPass,
   dialogueKindOptions,
   dialogueLanguageOptions,
   durationInput,
@@ -101,6 +107,7 @@ import {
   lipSyncOptions,
   loadProductMeta,
   mergeState,
+  mergeSecondPass,
   mediaKindFor,
   mediaKindOfFile,
   mentionTokens,
@@ -218,6 +225,63 @@ function modeOptions() {
 
 function kindLabel(kind) {
   return kind === "image" ? "图片" : kind === "video" ? "视频" : kind === "audio" ? "声音" : "素材";
+}
+
+/* ------------------------------------------------------------------------ */
+/* 二采（放大 / 同分辨率精修）                                               */
+/* ------------------------------------------------------------------------ */
+
+/** 「二采设置」标题后的总说明：白话讲清楚二采是什么、怎么选、代价多大。 */
+const SECOND_PASS_OVERVIEW_HINT =
+  "二采＝一采先把视频生成出来，再对成片做第二遍轻量处理。\n"
+  + "同分辨率精修：尺寸不变，用很少步数（默认 3 步）+ 低去噪（默认 0.20）把画面细节打磨一下，最快也最省显存。\n"
+  + "放大并二采：先把画面放大到目标百万像素，再跑一遍精修；画面更清晰，但显存和耗时都会明显增加。\n"
+  + "仅放大不二采：只做放大，不跑第二次采样，最省时间。\n"
+  + "默认建议：先保持「关闭」；一采画质基本满意就用「同分辨率精修」，要出高清成片再选「放大并二采」。"
+  + "显存吃紧时把放大目标调低，或打开「分块处理 / 分块平铺」；二采默认不常驻显存，避免和下一镜抢显存。";
+
+function secondPassModeLabel(code) {
+  return SECOND_PASS_MODES.find(([value]) => value === String(code ?? ""))?.[1] ?? "关闭";
+}
+
+const SECOND_PASS_MODE_HINT =
+  "关掉就完全按一采出片；同分辨率精修＝尺寸不变少步打磨；"
+  + "放大并二采＝先放大到目标像素再精修；仅放大不二采＝只放大不采样。"
+  + "这里管全局默认，每个镜头还能在「分镜参数」里单独覆盖。";
+
+const SECOND_PASS_SHOT_MODE_HINT =
+  "这一镜要不要跑二采。不勾＝跟随全局二采模式；勾上＝本镜自己定（也可以单独设成「关闭」来跳过全局二采）。";
+
+/** 按当前分辨率与画面比例推算一采画布基准尺寸；默认 480p 16:9 为 864×480。 */
+function secondPassBaseSize(resolution = "480p", aspectRatio = "16:9 横屏") {
+  const shortSideByResolution = {
+    "360p": 360,
+    "480p": 480,
+    "512p": 512,
+    "720p": 720,
+    "768p（原生分辨率）": 768,
+    "1080p": 1080,
+  };
+  const short = shortSideByResolution[String(resolution)] ?? 480;
+  const ratioText = String(aspectRatio ?? "").split(" ")[0];
+  const parts = ratioText.split(":").map((value) => Number(value));
+  const ratio = parts.length === 2 && parts[0] > 0 && parts[1] > 0 ? parts[0] / parts[1] : 16 / 9;
+  const align = (value) => Math.max(32, Math.round(value / 32) * 32);
+  return ratio >= 1
+    ? { width: align(short * ratio), height: align(short) }
+    : { width: align(short), height: align(short / ratio) };
+}
+
+/**
+ * 根据目标百万像素推算 ×32 对齐后的输出尺寸。
+ * 默认 2.0 MP、864×480 基准 → 1952×1088（留少量对齐余量，确保达到目标像素）。
+ */
+function secondPassEstimate(megapixels, base) {
+  const target = Math.max(0.25, Number(megapixels) || 2.0) * 1.06 * 1e6;
+  const aspect = base.width / base.height;
+  const height = Math.ceil(Math.sqrt(target / aspect) / 32) * 32;
+  const width = Math.round((height * aspect) / 32) * 32;
+  return `${base.width}×${base.height} → ${width}×${height}（×32 对齐）`;
 }
 
 /* 各生成路线的模式与步数统一放在 h3sd_common.js；
@@ -535,6 +599,17 @@ function injectDeskStyles() {
        左右不留内边距：里面两列的左右边缘必须与上面九项严格对齐。 */
     .h3sd-context-block{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:9px;padding:9px 0;border:1px solid #2d424f;border-radius:8px;background:#0e171d}
     .h3sd-context-block>strong{grid-column:1/-1;color:var(--h3sd-cyan);font-size:11px}
+    /* 二采设置入口与弹窗：共用 confirm-card 外壳，只把卡片加宽成两列参数网格。 */
+    .h3sd-second-pass-bar{display:flex;justify-content:flex-start;margin-bottom:8px}
+    .h3sd-second-pass-card{width:min(760px,calc(100vw - 48px));max-height:calc(100vh - 48px);grid-template-rows:auto minmax(0,1fr) auto}
+    .h3sd-modal-heading{display:inline-flex;align-items:center;gap:8px}
+    .h3sd-second-pass-body{white-space:normal;padding:14px 18px;overflow:auto}
+    .h3sd-second-pass-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+    .h3sd-second-pass-grid .h3sd-label{min-width:126px}
+    .h3sd-second-pass-adv{grid-column:1/-1;display:grid;gap:10px;margin-top:4px;padding:10px 12px;border:1px solid #2d424f;border-radius:8px;background:#0e171d}
+    .h3sd-second-pass-adv>summary{cursor:pointer;color:var(--h3sd-cyan);font-size:12px;font-weight:700}
+    .h3sd-second-pass-estimate{grid-column:1/-1;color:var(--h3sd-cyan);font:11px/1.5 ui-monospace,Consolas}
+    @media(max-width:760px){.h3sd-second-pass-grid{grid-template-columns:1fr}}
     @media(max-width:1050px){.h3sd-context-block{grid-template-columns:1fr}}
     @media(max-width:1200px){.h3sd-title,.h3sd-shot-id{display:none}}
     @media(max-width:1050px){.h3sd-stage{grid-template-columns:320px 1fr}.h3sd-inspector{grid-column:1/-1;max-height:240px}.h3sd-controls{grid-template-columns:1fr 1fr}.h3sd-prompt-row{grid-template-columns:78px 78px minmax(0,1fr) auto}.h3sd-footer{grid-template-columns:minmax(0,1fr) minmax(300px,1fr) auto auto}.h3sd-footer-info span:last-child{display:none}}
@@ -552,19 +627,25 @@ function injectDeskStyles() {
 /**
  * 一镜的链路阶段与权重。
  *
- * 排队 0% → 加载权重 10% → 条件构建 15% → 采样 60% → 解码 10% → 落盘/裁切 5%。
- * 采样阶段用 progress_state 的 value/max 换算，其余阶段「进入即到达该权重」，
+ * 排队 0% → 加载权重 10% → 条件构建 15% → 一采 40%（到 55%）
+ * → 放大 5%（55–60%）→ 二采精修 20%（60–80%）→ 解码 5%（85%）→ 落盘 5%（95%）→ 完成 100%。
+ * 一采用 progress_state 的 value/max 换算；55–80% 由二采自定义事件驱动
+ * （二采关闭时直接由一采 55% 走到解码 85%，表现与原来一致）。
  * **全部阶段走完才到 100%**。
  */
 const SHOT_STAGES = {
   queue: { label: "正在排队", percent: 0 },
   load: { label: "正在加载权重", percent: 10 },
   condition: { label: "正在构建条件", percent: 15 },
-  sample: { label: "正在生成画面", percent: 15, span: 60 },
+  sample: { label: "正在生成画面", percent: 15, span: 40 },
+  upscale: { label: "正在放大潜在空间", percent: 55, span: 5 },
+  refine: { label: "正在二采精修", percent: 60, span: 20 },
   decode: { label: "正在解码音画", percent: 85 },
   write: { label: "正在落盘", percent: 95 },
   done: { label: "生成完成", percent: 100 },
 };
+/** 由二采事件驱动的阶段：原生 sample 回退不许把它们盖回去。 */
+const SECOND_PASS_EVENT_STAGES = new Set(["upscale", "refine"]);
 
 /**
  * 导出节点（落盘那一环）的 id 特征。
@@ -916,7 +997,9 @@ function installRuntimeTracking(node, refreshEntry, onFinished) {
       if (owner && runtime.shotIndex && owner !== runtime.shotIndex) return;
       // 当前这一镜已经出片（导出节点跑完）时，后到的采样事件不许把 100% 拉回采样中。
       if (runtime.stage === "done") return;
-      // 采样阶段占 60% 权重：条件构建 15% 起步，按 value/max 走到 75%。
+      // 二采事件优先级高于原生 sample 回退：别把「正在二采精修」盖回「正在生成画面」。
+      if (SECOND_PASS_EVENT_STAGES.has(runtime.stage)) return;
+      // 采样阶段占 40% 权重：条件构建 15% 起步，按 value/max 走到 55%。
       const samplerPercent = SHOT_STAGES.sample.percent + SHOT_STAGES.sample.span * ratio;
       updateRuntime(runtime, {
         phase: "running",
@@ -995,6 +1078,19 @@ function installRuntimeTracking(node, refreshEntry, onFinished) {
       // 当前处在哪个链路阶段：只看**这一镜**的节点。
       // 落盘 > 解码 > 采样 > 条件构建 > 加载权重。
       const stage = stageFromNodes(nodes, nextShotIndex) || (shotChanged ? "queue" : runtime.stage);
+      // 二采事件优先级高于原生 sample 回退：只有落盘/解码/完成这些更靠后的阶段
+      // 才能接过二采阶段，否则保留二采标签与百分比（用 Math.max 防回退）。
+      if (!shotChanged && SECOND_PASS_EVENT_STAGES.has(runtime.stage)
+        && !["write", "decode", "done"].includes(stage)) {
+        updateRuntime(runtime, {
+          shotIndex: nextShotIndex,
+          stagePercent: Math.max(runtime.stagePercent, runtime.shotPercent),
+          shotPercent: Math.max(runtime.stagePercent, runtime.shotPercent),
+          percent: completedPercent(runtime),
+          ...(shotChanged ? { shotStartedAtMs: Date.now() } : {}),
+        });
+        return;
+      }
       const active = nextShotIndex ? perShot[nextShotIndex] : null;
       const sampling = active && active.stepped && active.max > 0
         ? Math.min(1, active.value / active.max)
@@ -1084,6 +1180,75 @@ function installRuntimeTracking(node, refreshEntry, onFinished) {
         promptId: "",
       });
     },
+  };
+  /**
+   * 二采事件归属：先按 prompt_id 严格绑定（沿用本轮 owns/bind/accepts），
+   * 再按 shot_index 与当前镜匹配；runtime.stage === "done" 之后不再更新。
+   */
+  const secondPassEvent = (detail) => {
+    if (!runtimeIsActive(runtime)) return null;
+    bind(detail);
+    if (!accepts(detail)) return null;
+    if (runtime.stage === "done") return null;
+    const index = Number(detail?.shot_index || 0);
+    if (index && runtime.shotIndex && index !== runtime.shotIndex) return null;
+    return index || 0;
+  };
+  handlers.h3sd_second_pass_stage = (event) => {
+    const detail = event?.detail ?? {};
+    const index = secondPassEvent(detail);
+    if (index === null) return;
+    const phase = String(detail.phase || "");
+    const label = String(detail.label || "");
+    const changes = { phase: "running", ...(index ? { shotIndex: index } : {}) };
+    if (phase === "upscale") {
+      const percent = SHOT_STAGES.upscale.percent;
+      Object.assign(changes, {
+        stage: "upscale",
+        label: label || SHOT_STAGES.upscale.label,
+        stagePercent: Math.max(runtime.stagePercent, percent),
+        shotPercent: Math.max(runtime.shotPercent, percent),
+      });
+    } else if (phase === "refine") {
+      const percent = SHOT_STAGES.refine.percent;
+      Object.assign(changes, {
+        stage: "refine",
+        label: label || SHOT_STAGES.refine.label,
+        stagePercent: Math.max(runtime.stagePercent, percent),
+        shotPercent: Math.max(runtime.shotPercent, percent),
+      });
+    } else if (phase === "done") {
+      // 二采阶段收尾：推到 80%，后续由原生解码/落盘/完成接管。
+      // 这里绝不把 runtime.stage 设成 "done"（那是整镜出片）。
+      const percent = SHOT_STAGES.refine.percent + SHOT_STAGES.refine.span;
+      Object.assign(changes, {
+        stage: "refine",
+        label: label || SHOT_STAGES.refine.label,
+        stagePercent: Math.max(runtime.stagePercent, percent),
+        shotPercent: Math.max(runtime.shotPercent, percent),
+      });
+    } else {
+      return;
+    }
+    updateRuntime(runtime, changes);
+  };
+  handlers.h3sd_second_pass_progress = (event) => {
+    const detail = event?.detail ?? {};
+    const index = secondPassEvent(detail);
+    if (index === null) return;
+    if (String(detail.phase || "refine") !== "refine") return;
+    const maximum = Number(detail.max || 0);
+    const value = Number(detail.value || 0);
+    const ratio = maximum > 0 ? Math.min(1, Math.max(0, value / maximum)) : 0;
+    const percent = SHOT_STAGES.refine.percent + SHOT_STAGES.refine.span * ratio;
+    updateRuntime(runtime, {
+      phase: "running",
+      stage: "refine",
+      label: String(detail.label || SHOT_STAGES.refine.label),
+      stagePercent: Math.max(runtime.stagePercent, percent),
+      shotPercent: Math.max(runtime.shotPercent, percent),
+      ...(index ? { shotIndex: index } : {}),
+    });
   };
   Object.entries(handlers).forEach(([name, handler]) => api.addEventListener(name, handler));
   subscribeRuntime(runtime, () => refreshEntry?.());
@@ -1718,6 +1883,212 @@ function openWorkbench(node, state, refreshEntry) {
       document.body.appendChild(overlay);
       input.focus();
     });
+  }
+
+  /**
+   * 「二采设置」弹窗：集中编辑全局二采模式与 state.globals.second_pass 参数。
+   *
+   * 外壳沿用 promptProjectName() 的 h3sd-modal + h3sd-confirm-card，
+   * 只加宽成两列参数网格；标题「二采设置」后挂总说明问号，
+   * 每个控件再用 field(..., {hint}) 配独立问号。
+   * 所有改动即时走 save() 持久化 ui_state 并重绘右栏，Esc / 点遮罩关闭。
+   */
+  function openSecondPassSettings() {
+    ensureModalStyles();
+    if (!state.globals.second_pass_mode) state.globals.second_pass_mode = "off";
+    state.globals.second_pass = mergeSecondPass(state.globals.second_pass);
+    const sp = () => state.globals.second_pass;
+    const setField = (key, value) => {
+      sp()[key] = value;
+      save();
+      renderInspector();
+    };
+    const setNumber = (key, raw, fallback, min, max, integer = false) => {
+      const parsed = Number(raw);
+      const safe = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+      setField(key, integer ? Math.round(safe) : Math.round(safe * 1000) / 1000);
+    };
+
+    const overlay = el("div", "h3sd-modal");
+    const card = el("section", "h3sd-confirm-card h3sd-second-pass-card");
+    const head = el("header", "h3sd-modal-head");
+    const heading = el("span", "h3sd-modal-heading");
+    heading.append(el("h2", "", "二采设置"), hintIcon(SECOND_PASS_OVERVIEW_HINT));
+    head.append(heading);
+
+    const body = el("div", "h3sd-confirm-body h3sd-second-pass-body");
+    const grid = el("div", "h3sd-second-pass-grid");
+    const current = shot();
+    const base = secondPassBaseSize(
+      current?.production?.resolution ?? state.globals.resolution,
+      current?.production?.aspect_ratio ?? state.globals.aspect_ratio,
+    );
+    const estimate = el("div", "h3sd-second-pass-estimate", secondPassEstimate(sp().megapixels, base));
+
+    const latentModelPicker = select([["", "自动（不指定）"]], sp().latent_upscale_model, (value) => {
+      setField("latent_upscale_model", value);
+    });
+
+    grid.append(
+      field("二采模式", select(SECOND_PASS_MODES, state.globals.second_pass_mode, (value) => {
+        state.globals.second_pass_mode = value;
+        save();
+        renderInspector();
+      }), { hint: SECOND_PASS_MODE_HINT }),
+      field("放大目标（百万像素）", textInput(sp().megapixels, (value) => {
+        setNumber("megapixels", value, 2.0, 1.0, 4.0);
+        estimate.textContent = secondPassEstimate(sp().megapixels, base);
+      }, { type: "number", min: "1.0", max: "4.0", step: "0.1" }), {
+        hint: "放大到约多少百万像素（默认 2.0）。下面一行实时给出按 ×32 对齐后的推算尺寸；"
+          + "可选 1.0–4.0，数值越大越清晰，但显存和耗时涨得很快，显存不够可先降到 1.0–1.5。",
+      }),
+      estimate,
+      field("放大方式", select(SECOND_PASS_UPSCALE_METHODS, sp().upscale_method, (value) => {
+        setField("upscale_method", value);
+      }), {
+        hint: "h3_latent＝在潜在空间放大（默认，较省显存）；lanczos＝常规像素放大；"
+          + "nvidia_rtx_vsr＝调用 NVIDIA RTX VSR，需要额外安装 nvvfx，没装会报错。",
+      }),
+      field("潜空间放大权重", latentModelPicker, {
+        hint: "h3_latent 放大用的权重；留空＝自动使用默认放大器。候选来自 /h3sd/model-info "
+          + "对 latent_upscale_models 目录的实扫结果。",
+      }),
+      field("二采样步数", textInput(sp().steps, (value) => setNumber("steps", value, 3, 1, 12, true), {
+        type: "number", min: "1", max: "12", step: "1",
+      }), {
+        hint: "二采只跑很少步（默认 3 步），步数越多越细也越慢；二采不该把一采的画面风格洗掉。",
+      }),
+      field("二采调度器", select(SECOND_PASS_SCHEDULERS, sp().scheduler, (value) => {
+        setField("scheduler", value);
+      }), {
+        hint: "二采的噪声调度器，默认 beta。与一采的「生成策略」分开，不受 Turbo 权重影响。",
+      }),
+      field("二采去噪强度", textInput(sp().denoise, (value) => setNumber("denoise", value, 0.20, 0.01, 1), {
+        type: "number", min: "0.01", max: "1", step: "0.01",
+      }), {
+        hint: "默认 0.20：只轻微打磨细节、保留一采构图；调高会重画更多内容，也可能改变人物和光影。",
+      }),
+      field("二采采样器", select(SECOND_PASS_SAMPLERS, sp().sampler, (value) => {
+        setField("sampler", value);
+      }), {
+        hint: "二采的采样器，默认 euler（稳、快）。",
+      }),
+      field("二采模型覆写", textInput(sp().model, (value) => setField("model", String(value).trim()), {
+        placeholder: "留空＝复用一采主模型",
+      }), {
+        hint: "留空＝复用一采的主模型；填了文件名则二采单独加载这份 UNET（显存多一份开销）。",
+      }),
+      field("二采 LoRA 覆写", textInput(sp().lora, (value) => setField("lora", String(value).trim()), {
+        placeholder: "留空＝卸一采 Turbo LoRA 复用主模型",
+      }), {
+        hint: "留空＝卸掉一采的 Turbo LoRA，直接复用主模型做精修（默认，最省显存）；"
+          + "要单独挂精修 LoRA 时填这里的文件名。",
+      }),
+      field("跳过 FL2VA 二采", toggle(Boolean(sp().skip_fl2v), (value) => setField("skip_fl2v", value)), {
+        hint: "默认开：文生/首帧/首尾帧/尾帧（FL2VA）镜头只跑一采，只有多参镜头走二采；"
+          + "关掉则所有镜头都按二采模式跑，耗时会明显变长。",
+      }),
+      field("二采后保留模型", toggle(Boolean(sp().keep_loaded), (value) => setField("keep_loaded", value)), {
+        hint: "默认关：二采结束就卸模型、腾出显存给解码和下一镜；"
+          + "打开后模型常驻显存，连着出多镜会快一点，但显存紧张时容易 OOM。",
+      }),
+    );
+
+    const advanced = el("details", "h3sd-drawer h3sd-second-pass-adv");
+    advanced.append(el("summary", "", "高级参数"));
+    const advGrid = el("div", "h3sd-second-pass-grid");
+    advGrid.append(
+      field("精修轮次", textInput(sp().passes, (value) => setNumber("passes", value, 1, 1, 4, true), {
+        type: "number", min: "1", max: "4", step: "1",
+      }), {
+        hint: "二采重复几轮（默认 1）。每多一轮就多一份耗时与显存压力，一般不用改。",
+      }),
+      field("种子模式", select(SECOND_PASS_SEED_MODES, sp().seed_mode, (value) => {
+        setField("seed_mode", value);
+      }), {
+        hint: "沿用一采＝直接用本镜种子；偏移＝在一采种子上加偏移；独立＝用下面填的固定种子。"
+          + "默认沿用，保证二采不换构图。",
+      }),
+      field("二采种子", textInput(sp().seed, (value) => setNumber("seed", value, 0, -1, 2147483647, true), {
+        type: "number", min: "-1", step: "1",
+      }), {
+        hint: "只在种子模式选「独立种子」时生效；-1＝每次随机，0 或正数＝固定种子方便复现。",
+      }),
+      field("潜在空间分块", toggle(Boolean(sp().enable_latent_chunking), (value) => {
+        setField("enable_latent_chunking", value);
+      }), {
+        hint: "显存吃紧时打开：把潜在空间拆成小块处理，慢一点但不容易爆显存。默认关。",
+      }),
+      field("分块平铺", toggle(Boolean(sp().enable_tiling), (value) => setField("enable_tiling", value)), {
+        hint: "VAE 解码/编码分块平铺，降低显存峰值；画面可能有轻微接缝，默认关。",
+      }),
+      field("平铺块数", textInput(sp().tile_count, (value) => setNumber("tile_count", value, 2, 1, 8, true), {
+        type: "number", min: "1", max: "8", step: "1",
+      }), {
+        hint: "开启分块后切成几块（默认 2）；块数越多每块越小、越省显存。",
+      }),
+      field("平铺重叠", textInput(sp().tile_overlap, (value) => setNumber("tile_overlap", value, 128, 0, 512, true), {
+        type: "number", min: "0", max: "512", step: "16",
+      }), {
+        hint: "相邻块重叠的像素数（默认 128），用来减轻接缝；越大越稳也越慢。",
+      }),
+    );
+    advanced.append(advGrid);
+    body.append(grid, advanced);
+
+    const foot = el("footer", "h3sd-modal-foot");
+    const finish = () => {
+      document.removeEventListener("keydown", onKeyDown);
+      overlay.remove();
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") finish();
+    };
+    foot.append(el("small", "", "改动即时保存，关闭弹窗不回滚"));
+    foot.append(button("h3sd-btn primary", "完成", finish));
+    card.append(head, body, foot);
+    overlay.appendChild(card);
+    overlay.addEventListener("pointerdown", (event) => {
+      if (event.target === overlay) finish();
+    });
+    document.body.appendChild(overlay);
+    document.addEventListener("keydown", onKeyDown);
+
+    // 从后端 /h3sd/model-info 扫描已装权重，填进「潜空间放大权重」下拉。
+    const refreshLatentModels = async () => {
+      try {
+        const params = new URLSearchParams({ route: "standard", mode: String(current?.mode ?? "Ref2VA") });
+        for (const [key, value] of Object.entries(state.globals.model_files ?? {})) {
+          params.set(key, String(value ?? ""));
+        }
+        params.set("latent_upscale", String(sp().latent_upscale_model ?? ""));
+        const response = await api.fetchApi(`/h3sd/model-info?${params.toString()}`);
+        const payload = await response.json().catch(() => ({}));
+        const folders = payload?.folders ?? {};
+        const candidates = folders.latent_upscale_model?.candidates
+          ?? folders.latent_upscale?.candidates
+          ?? [];
+        const options = [["", "自动（不指定）"]];
+        for (const candidate of candidates) {
+          options.push([candidate.name, candidate.label || candidate.name]);
+        }
+        const chosen = String(sp().latent_upscale_model ?? "");
+        if (chosen && !options.some(([value]) => value === chosen)) {
+          options.push([chosen, `${chosen}（当前指定）`]);
+        }
+        latentModelPicker.replaceChildren();
+        for (const [value, label] of options) {
+          const option = el("option");
+          option.value = String(value);
+          option.textContent = String(label);
+          latentModelPicker.appendChild(option);
+        }
+        latentModelPicker.value = chosen;
+      } catch {
+        // 扫描失败（离线/服务未就绪）就保留「自动」，不打断参数设置。
+      }
+    };
+    void refreshLatentModels();
   }
 
   /**
@@ -4551,6 +4922,11 @@ function openWorkbench(node, state, refreshEntry) {
     const keepScroll = inspector.scrollTop;
     inspectorBody.replaceChildren();
 
+    // 分镜参数抽屉上方：二采设置的统一入口（弹窗里改的是全局二采参数）。
+    const secondPassBar = el("div", "h3sd-second-pass-bar");
+    secondPassBar.append(button("h3sd-btn-mini", "二采设置", openSecondPassSettings));
+    inspectorBody.append(secondPassBar);
+
     /* ------------------------------------------------------------------ *
      * 右栏两个框是**一对孪生面板**：项目、顺序、控件样式完全一样，       *
      * 逐镜那边多一个标题右侧的「跟随全局」勾选框。                        *
@@ -4710,6 +5086,18 @@ function openWorkbench(node, state, refreshEntry) {
           REF_HINTS.refImageSize,
         ),
       }),
+      // 二采开关：不勾＝跟随全局，勾上＝本镜自己定（可选「关闭」跳过全局二采）。
+      overrideControl("二采", "second_pass_mode", select(
+        SECOND_PASS_MODES,
+        current.production?.second_pass_mode ?? state.globals.second_pass_mode,
+        () => {},
+      ), (value) => String(value), secondPassModeLabel, {
+        hint: ownOrGlobalHint(
+          SECOND_PASS_SHOT_MODE_HINT,
+          () => current.production?.second_pass_mode != null,
+          () => secondPassModeLabel(state.globals.second_pass_mode),
+        ),
+      }),
     );
     // 段间引导（运动上下文）：两边都出现，结构一样。
     if (contextVisible) {
@@ -4822,6 +5210,13 @@ function openWorkbench(node, state, refreshEntry) {
           REF_HINTS.refImageSize,
           "多参模式下参考素材怎么贴合画布：match＝跟随画布（快）；max＝高保真但更慢。只在多参模式有意义。",
         ),
+      }),
+      // 全局二采：所有镜头默认的二采档位；具体放大/精修参数在「二采设置」里调。
+      field("全局二采", select(SECOND_PASS_MODES, state.globals.second_pass_mode, (value) => {
+        state.globals.second_pass_mode = value;
+        save();
+      }), {
+        hint: SECOND_PASS_MODE_HINT,
       }),
     );
     // 段间引导：全局这一框与分镜参数同时显示这一块。
@@ -5477,7 +5872,11 @@ function openWorkbench(node, state, refreshEntry) {
       : current.phase === "failed" ? "生成失败"
       : current.phase === "stopped" ? "已停止"
       : "待命";
-    const stageText = running ? stage.label : idleText;
+    // 二采阶段的标签由后端事件给出（如「正在放大潜在空间」「正在二采精修」），
+    // 直接显示 runtime.label；其余阶段沿用 SHOT_STAGES 的固定文案。
+    const stageText = running
+      ? (SECOND_PASS_EVENT_STAGES.has(current.stage) && current.label ? current.label : stage.label)
+      : idleText;
     // 失败/中断时把本镜那条标红。
     const failed = current.phase === "failed" || current.phase === "stopped";
     renderProgressBar(

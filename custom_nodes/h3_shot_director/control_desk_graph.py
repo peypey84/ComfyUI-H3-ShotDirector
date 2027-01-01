@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import secrets
@@ -601,6 +602,11 @@ def _build_shot(
         "filename_prefix": prefix,
         "seed": _resolve_seed(config.get("seed")),
     }
+    # 二采配置：resolve_shot_config 已经算好逐镜覆盖 + 全局参数 + 目标画布。
+    # shot_index 只用于前端把进度事件绑到当前镜，不参与二采参数解析。
+    second_pass_config = dict(config.get("effective_second_pass") or {})
+    second_pass_config["shot_index"] = int(index)
+    generator_inputs["second_pass"] = json.dumps(second_pass_config, ensure_ascii=False)
 
     trim_seconds = float(config["duration_seconds"])
     if context_plan is not None and (context_plan.get("enabled") or context_plan.get("degraded")):

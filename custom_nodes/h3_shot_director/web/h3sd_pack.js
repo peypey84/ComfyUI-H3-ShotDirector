@@ -405,6 +405,17 @@ export async function showImportReport(report, conflicts = []) {
     lines.push(`素材位置：${materialNote}`);
   }
   lines.push(`全局设置：${report.globals_kept ? "保持不变" : "已按包里覆盖"}`);
+  // 二采随包状态：后端只要带回任意 second_pass 相关字段且为真，就说明二采设置跟着包进来了；
+  // 老包/不带二采字段的包则如实说「二采设置保持本机」，不改变现有报告的其余结构。
+  const hasSecondPass = Object.keys(report ?? {}).some((key) => {
+    if (!key.startsWith("second_pass")) return false;
+    const value = report[key];
+    return value === true
+      || (Boolean(value) && typeof value === "object")
+      || (typeof value === "string" && Boolean(value.trim()));
+  });
+  const secondPassNote = String(report?.second_pass_note ?? "").trim();
+  lines.push(`二采设置：${hasSecondPass ? (secondPassNote || "已随包带入") : "二采设置保持本机"}`);
   // 全局提示词单独一条：它不受「全局参数保持不变」约束，单独说清楚。
   const globalPrompt = report.global_prompt ?? {};
   lines.push(
