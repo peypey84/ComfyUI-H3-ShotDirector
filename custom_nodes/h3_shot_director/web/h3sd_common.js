@@ -974,12 +974,24 @@ export function textArea(value, action, options = {}) {
 export function toggle(enabled, action) {
   const result = el("button", enabled ? "h3sd-toggle on" : "h3sd-toggle");
   result.type = "button";
-  result.setAttribute("aria-pressed", enabled ? "true" : "false");
-  result.setAttribute("aria-label", enabled ? "已启用" : "已禁用");
+  /** 开关自管理视觉状态：点击后立即翻转样式并回写 aria。
+   *  旧实现只在构建时捕获 enabled，点击仅回调 action 改数据、按钮本身不翻转——
+   *  弹窗不重建的场景（如「二采设置」弹窗，setField 只 save()+重绘右栏）看起来
+   *  就是「点击没反应」，重开弹窗才看到新值；且连点两次永远发同一个旧值，
+   *  关不回去。自管理状态后单击/连点都正确，调用方重绘重建也不冲突。 */
+  let current = Boolean(enabled);
+  const paint = () => {
+    result.classList.toggle("on", current);
+    result.setAttribute("aria-pressed", current ? "true" : "false");
+    result.setAttribute("aria-label", current ? "已启用" : "已禁用");
+  };
+  paint();
   result.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    action?.(!enabled);
+    current = !current;
+    paint();
+    action?.(current);
   });
   return result;
 }
